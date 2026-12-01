@@ -8,12 +8,12 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, Field
-from sqlalchemy import select, func, and_, text
+from sqlalchemy import select, func, and_, or_, text, true
 from sqlalchemy.orm import aliased
 from .db import get_db
 from .device_candidates import capture_farm
-from .domain import freshness
-from .models import Animal, Device, Farm, Telemetry
+from .domain import at_time, freshness
+from .models import Animal, Assignment, Device, Event, Farm, Telemetry
 from .security import current_user, service_auth
 from .settings import settings
 
@@ -162,6 +162,7 @@ def sample_dict(sample, collar, animal_name=None):
 def overview(user=Depends(current_user), db=Depends(get_db, scope='function')):
     if not user.farm_id or not db.get(Farm, user.farm_id):
         raise HTTPException(403, 'Seleccione un predio autorizado')
+    now = datetime.now(timezone.utc)
     # An indexed lookup per device avoids loading its complete history on refresh.
     latest_id = (select(Telemetry.id).where(Telemetry.device_id == Device.id,
         Telemetry.farm_id == user.farm_id).order_by(Telemetry.observed_at.desc(),
@@ -172,16 +173,31 @@ def overview(user=Depends(current_user), db=Depends(get_db, scope='function')):
         position.latitude.is_not(None), position.longitude.is_not(None))
         .order_by(position.observed_at.desc(), position.id.desc()).limit(1)
         .correlate(Device).scalar_subquery())
-    rows = db.execute(select(Device, Telemetry, Animal.name, position)
+    assigned_animal = aliased(Animal)
+    alerts = (
+        select(func.count().label('total'), func.bool_or(Event.type == 'communication_timeout').label('has_timeout'))
+        .where(Event.farm_id == user.farm_id, Event.condition == 'active',
+               or_(Event.device_id == Device.id, Event.animal_id == assigned_animal.id))
+        .correlate(Device, assigned_animal).lateral()
+    )
+    rows = db.execute(select(Device, Telemetry, Animal.name, position, assigned_animal, alerts.c.total, alerts.c.has_timeout)
         .outerjoin(Telemetry, Telemetry.id == latest_id)
-        .outerjoin(Animal, Animal.id == Telemetry.animal_id)
+        .outerjoin(Animal, and_(Animal.id == Telemetry.animal_id, Animal.farm_id == user.farm_id))
         .outerjoin(position, position.id == position_id)
+        .outerjoin(Assignment, and_(Assignment.device_id == Device.id, Assignment.farm_id == user.farm_id,
+                                    at_time(Assignment, now)))
+        .outerjoin(assigned_animal, and_(assigned_animal.id == Assignment.animal_id,
+                                        assigned_animal.farm_id == user.farm_id))
+        .join(alerts, true())
         .where(Device.farm_id == user.farm_id).order_by(Device.hardware_id)).all()
-    now = datetime.now(timezone.utc)
     items = []
-    for device, sample, animal_name, fix in rows:
+    for device, sample, animal_name, fix, animal, active_alerts, has_timeout in rows:
         _, communication = freshness(fix.observed_at if fix else None,
                                      device.last_received_at, device.interval_seconds, now)
+        if animal is None or sample is None or communication != 'recent' or has_timeout:
+            group = 'red'
+        else:
+            group = 'yellow' if active_alerts else 'green'
         age = max(0, (now - sample.observed_at).total_seconds()) if sample else None
         position_age = max(0, (now - fix.observed_at).total_seconds()) if fix else None
         items.append({'hardware_id': device.hardware_id, 'name': device.name,
@@ -189,7 +205,9 @@ def overview(user=Depends(current_user), db=Depends(get_db, scope='function')):
             'last_position': sample_dict(fix, device.hardware_id) if fix else None,
             'age_seconds': age, 'position_age_seconds': position_age,
             'freshness_seconds': 2 * device.interval_seconds + 30,
-            'communication_status': 'stale' if communication == 'absent' else communication})
+            'communication_status': 'stale' if communication == 'absent' else communication,
+            'assigned_animal': {'id': animal.id, 'name': animal.name, 'diio': animal.diio} if animal else None,
+            'active_alerts': active_alerts, 'group': group})
     return {'items': items, 'server_time': now}
 
 

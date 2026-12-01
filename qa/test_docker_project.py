@@ -150,6 +150,63 @@ class DockerProjectTests(unittest.TestCase):
         self.assertEqual(admin[-4:], ['-m', 'geocattle.seed_v3', '--admin-email', 'admin@example.invalid'])
         self.assertNotIn('qa-tunnel', self.output.getvalue())
 
+    def test_public_profiles_are_exclusive_and_required_for_production_operations(self):
+        for args in (
+            ('start', '--environment', 'production'),
+            ('status', '--environment', 'production', '--profile', 'mirror'),
+            ('prepare', '--environment', 'production', '--profile', 'cloudflare', '--profile', 'caddy'),
+            ('start', '--profile', 'caddy'),
+            ('start', '--environment', 'production', '--profile', 'caddy', '--profile', 'iot'),
+        ):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.invoke(*args)
+        self.runner.assert_not_called()
+
+    def test_caddy_mirror_starts_without_cloudflare_token_and_uses_same_stack_for_status(self):
+        args = ['--environment', 'production', '--profile', 'caddy', '--profile', 'mirror']
+        domain = '203-0-113-10.sslip.io'
+        self.assertEqual(self.invoke('prepare', *args, '--domain', domain), 0)
+        path = self.root / '.env.pilot'
+        values = project.read_config(path, 'production')
+        self.assertEqual(values['PUBLIC_EDGE'], 'caddy')
+        self.assertEqual(values['PUBLIC_DOMAIN'], domain)
+        self.assertEqual(values['INVITATION_BASE_URL'], f'https://{domain}')
+        self.assertNotIn('TUNNEL_TOKEN', values)
+        with path.open('a', encoding='utf-8') as private:
+            private.write(f'MIRROR_SYNC_KEY={"x" * 40}\n')
+        authorized_keys = self.root / '.runtime/espejo/authorized_keys'
+        authorized_keys.parent.mkdir(parents=True)
+        authorized_keys.touch()
+
+        with patch.dict(os.environ, {'COMPOSE_PROFILES': 'cloudflare', 'PUBLIC_DOMAIN': 'otro.example.invalid'}):
+            self.assertEqual(self.invoke('start', *args), 0)
+            self.assertEqual(self.invoke('status', *args), 0)
+        _, start, _, status = self.calls()
+        self.assertEqual(start[:-6], status[:-1])
+        self.assertEqual(start[-10:-6], ['--profile', 'caddy', '--profile', 'mirror'])
+        files = [Path(start[index + 1]).name for index, flag in enumerate(start) if flag == '-f']
+        self.assertEqual(files, ['compose.yaml', 'compose.cloudflare.yaml', 'compose.mirror.yaml', 'compose.caddy.yaml'])
+        env = self.runner.call_args.kwargs['env']
+        self.assertEqual(env['COMPOSE_PROFILES'], 'caddy')
+        self.assertEqual(env['PUBLIC_DOMAIN'], domain)
+        self.assertEqual(self.invoke('start', '--environment', 'production', '--profile', 'cloudflare'), 1)
+        self.assertIn('PUBLIC_EDGE', self.errors.getvalue())
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_caddy_requires_a_public_domain_matching_the_https_origin(self):
+        args = ['--environment', 'production', '--profile', 'caddy']
+        self.assertEqual(self.invoke('prepare', *args), 1)
+        path = self.root / '.env.pilot'
+        self.assertFalse(path.exists())
+        with self.assertRaises(SystemExit):
+            self.invoke('prepare', *args, '--domain', '203.0.113.10')
+        self.assertEqual(self.invoke('prepare', *args, '--domain', 'geocattle.example.invalid'), 0)
+        with path.open('a', encoding='utf-8') as private:
+            private.write('PUBLIC_DOMAIN=otro.example.invalid\n')
+        self.assertEqual(self.invoke('start', *args), 1)
+        self.assertIn('PUBLIC_DOMAIN', self.errors.getvalue())
+        self.runner.assert_not_called()
+
     def test_mirror_start_explains_that_accounts_arrive_from_the_pc(self):
         args = ['--environment', 'production', '--profile', 'cloudflare', '--profile', 'mirror']
         self.assertEqual(self.invoke('prepare', *args, '--domain', 'geocattle.example.invalid'), 0)

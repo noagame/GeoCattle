@@ -12,16 +12,17 @@ from .db import get_db
 from .hardware_api import period
 from .kpi_metrics import Evidence, Metric, calculate_metrics
 from .models import Farm, utcnow
-from .owner_export_queries import (COLLARS, GATEWAYS, METRIC_EVIDENCE, TELEMETRY_DAILY, TELEMETRY_READINGS,
-                                   TELEMETRY_SUMMARY)
+from .owner_export_queries import (ALERT_SUMMARY, ALERT_TRACE, COLLARS, GATEWAYS, METRIC_EVIDENCE, TELEMETRY_DAILY,
+                                   TELEMETRY_READINGS, TELEMETRY_SUMMARY)
 from .report_exports import CsvDelimiter, EXPORT_LIMIT, export_response
 from .security import owner
 from .v3_api import farm_scope
+from .v3_farm_indicators import ALERT_LABELS
 from .v3_security import one, rows
 
 
 router = APIRouter(prefix='/api/v1/v3/owner-exports', tags=['Exportación del dueño'])
-ReportKind = Literal['metricas', 'dispositivos', 'telemetria', 'diario', 'general']
+ReportKind = Literal['metricas', 'dispositivos', 'telemetria', 'diario', 'alertas', 'general']
 PREVIEW_LIMIT = 5
 NO_CACHE = {'Cache-Control': 'no-store'}
 METRIC_COLUMNS = ('Código', 'Nombre', 'Valor', 'Unidad', 'Meta', 'Cumple', 'Numerador', 'Denominador',
@@ -52,6 +53,21 @@ READING_FIELDS = {
     'observed_at': 'Observación', 'received_at': 'Recepción', 'gnss_valid': 'GPS válido', 'latitude': 'Latitud',
     'longitude': 'Longitud', 'surface_temperature_c': 'Temperatura superficial (°C)',
     'activity_index': 'Actividad RMS (g)', 'movement_state': 'Movimiento', 'battery_mv': 'Batería (mV)',
+}
+ALERT_FIELDS = {
+    'opened_at': 'Apertura', 'resolved_at': 'Resolución', 'duration_minutes': 'Duración (min)',
+    'type': 'Alerta', 'severity': 'Severidad', 'condition': 'Condición', 'attention': 'Atención',
+    'diio': 'DIIO', 'animal_name': 'Bovino', 'hardware_id': 'ID de hardware', 'collar_name': 'Collar',
+    'geofence_name': 'Geocerca', 'geofence_version': 'Versión de geocerca', 'latitude': 'Latitud',
+    'longitude': 'Longitud', 'position_observed_at': 'Hora de la posición', 'actions': 'Acciones registradas',
+    'action_log': 'Registro de acciones', 'id': 'ID del evento',
+}
+ALERT_VALUE_LABELS = {
+    'type': ALERT_LABELS,
+    'severity': {'critical': 'Crítica', 'warning': 'Precaución', 'info': 'Informativa'},
+    'condition': {'active': 'Activa', 'resolved': 'Resuelta'},
+    'attention': {'pending': 'Pendiente', 'acknowledged': 'Reconocida', 'in_review': 'En revisión',
+                  'concluded': 'Concluida'},
 }
 INVENTORY_SUMMARY = """
     SELECT (SELECT count(*) FROM devices WHERE farm_id=:farm) AS collars,
@@ -113,6 +129,8 @@ def owner_report(kind: ReportKind, response: Response, start: date | None = None
                 ('Generado', as_of), ('Corte de datos del período (exclusivo)', max(start_at, stop_at))]
     slug = re.sub(r'[^a-z0-9]+', '-', normalize('NFKD', farm.name).lower()).strip('-')[:60] or str(farm.id)
     filename = f'geocattle-{kind}-{slug}-{start}-{end}'
+    if kind == 'alertas':
+        return alert_report(db, params, farm, preview, format, filename, zone, metadata, origin, delimiter, context)
     if kind in ('telemetria', 'diario'):
         return telemetry_report(db, kind, params, farm, preview, format, filename, zone, metadata, origin,
                                 delimiter, context)
@@ -156,8 +174,11 @@ def owner_report(kind: ReportKind, response: Response, start: date | None = None
     elif kind == 'general':
         title, columns, values = 'Métricas', METRIC_COLUMNS, metric_rows
         daily = rows(db, TELEMETRY_DAILY, **{**params, 'tz': farm.timezone, 'limit': EXPORT_LIMIT})
+        alerts = rows(db, ALERT_TRACE, **{**params, 'tz': farm.timezone, 'limit': EXPORT_LIMIT})
         sheets = (collar_table, gateway_table,
-                  ('Registro diario', tuple(DAILY_FIELDS.values()), asset_values(daily, DAILY_FIELDS)))
+                  ('Registro diario', tuple(DAILY_FIELDS.values()), asset_values(daily, DAILY_FIELDS)),
+                  ('Alertas', tuple(ALERT_FIELDS.values()),
+                   asset_values((alert_labels(record) for record in alerts), ALERT_FIELDS)))
     else:
         title, columns, values = collar_table
         sheets = (gateway_table,)
@@ -186,4 +207,30 @@ def telemetry_report(db, kind, params, farm, preview, format, filename, zone, me
     metadata = [*metadata, ('Contenido', 'Todas las lecturas del período' if kind == 'telemetria'
                             else 'Acumulado por día local y collar')]
     return export_response(columns, values, format=format, filename=filename, title=title, zone=zone,
+                           metadata=metadata, delimiter=delimiter, headers=NO_CACHE)
+
+
+def alert_labels(record):
+    return {key: ALERT_VALUE_LABELS[key].get(value, value) if key in ALERT_VALUE_LABELS else value
+            for key, value in record.items()}
+
+
+def alert_report(db, params, farm, preview, format, filename, zone, metadata, origin, delimiter, context):
+    """Trazabilidad de alertas vigentes en el período, con su ubicación y acciones de atención."""
+    params = {**params, 'tz': farm.timezone}
+    if preview:
+        summary = one(db, ALERT_SUMMARY, **params)
+        alerts = [alert_labels(record) for record in rows(db, ALERT_TRACE, **{**params, 'limit': 20})]
+        return {**context, 'summary': summary, 'alerts': alerts}
+    records = rows(db, ALERT_TRACE, **{**params, 'limit': EXPORT_LIMIT + 1})
+    if len(records) > EXPORT_LIMIT:
+        raise HTTPException(422, f'El período supera {EXPORT_LIMIT} filas; acota las fechas')
+    columns = tuple(ALERT_FIELDS.values())
+    values = asset_values((alert_labels(record) for record in records), ALERT_FIELDS)
+    if format == 'csv':
+        columns = (*columns, 'Origen')
+        values = ((*line, origin) for line in values)
+    metadata = [*metadata, ('Contenido', 'Alertas abiertas antes del corte y vigentes o resueltas dentro del período'),
+                ('Posición', 'Última posición válida conocida del evento; vacía si el GPS no tenía fix')]
+    return export_response(columns, values, format=format, filename=filename, title='Alertas', zone=zone,
                            metadata=metadata, delimiter=delimiter, headers=NO_CACHE)

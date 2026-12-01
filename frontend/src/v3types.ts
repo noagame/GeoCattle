@@ -79,6 +79,17 @@ export type OwnerTelemetryExport = OwnerExportContext & {
   summary: { readings: number; collars: number; days: number; first_at: string | null; last_at: string | null };
   daily: OwnerTelemetryDay[];
 };
+export type OwnerAlert = {
+  id: string; opened_at: string; resolved_at: string | null; duration_minutes: number | null;
+  type: string; severity: string; condition: string; attention: string;
+  diio: string | null; animal_name: string | null; hardware_id: string; collar_name: string;
+  geofence_name: string | null; geofence_version: number | null; latitude: number | null; longitude: number | null;
+  position_observed_at: string | null; actions: number; action_log: string | null;
+};
+export type OwnerAlertsExport = OwnerExportContext & {
+  summary: { alerts: number; active: number; resolved: number; critical: number; pending_attention: number };
+  alerts: OwnerAlert[];
+};
 export type OwnerDevicesExport = OwnerExportContext & {
   summary: { collars: number; gateways: number; withdrawn_collars: number; withdrawn_gateways: number };
   collars: OwnerCollar[]; gateways: OwnerGateway[];

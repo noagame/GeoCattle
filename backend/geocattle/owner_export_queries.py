@@ -193,3 +193,43 @@ LEFT JOIN LATERAL (
 ) last_reception ON true
 ORDER BY g.name,g.id
 """
+
+
+# Alertas vigentes en algún momento del período: abiertas antes del corte y sin resolver o resueltas después del inicio.
+ALERT_SCOPE = """
+    FROM events e
+    JOIN devices d ON d.id=e.device_id AND d.farm_id=e.farm_id
+    LEFT JOIN animals a ON a.id=e.animal_id AND a.farm_id=e.farm_id
+    LEFT JOIN geofences g ON g.id=e.geofence_id AND g.farm_id=e.farm_id
+    LEFT JOIN telemetry p ON p.id=coalesce(e.last_position_id,e.telemetry_id) AND p.farm_id=e.farm_id
+    WHERE e.farm_id=:farm AND e.opened_at<:stop_at AND (e.resolved_at IS NULL OR e.resolved_at>=:start_at)
+"""
+ALERT_SUMMARY = """
+    SELECT count(*) AS alerts,
+           count(*) FILTER (WHERE e.condition='active') AS active,
+           count(*) FILTER (WHERE e.condition<>'active') AS resolved,
+           count(*) FILTER (WHERE e.severity='critical') AS critical,
+           count(*) FILTER (WHERE e.attention='pending') AS pending_attention
+""" + ALERT_SCOPE
+ALERT_TRACE = """
+    SELECT e.id, e.opened_at, e.resolved_at,
+           CASE WHEN e.resolved_at IS NOT NULL
+                THEN round(extract(epoch FROM e.resolved_at-e.opened_at)/60.0, 1) END AS duration_minutes,
+           e.type, e.severity, e.condition, e.attention,
+           a.diio, a.name AS animal_name, d.hardware_id, d.name AS collar_name,
+           g.name AS geofence_name, g.version AS geofence_version,
+           CASE WHEN p.gnss_valid THEN p.latitude END AS latitude,
+           CASE WHEN p.gnss_valid THEN p.longitude END AS longitude,
+           p.observed_at AS position_observed_at,
+           (SELECT count(*) FROM event_actions x WHERE x.event_id=e.id) AS actions,
+           (SELECT string_agg(to_char(x.at AT TIME ZONE :tz, 'YYYY-MM-DD HH24:MI') || ' · '
+                              || CASE x.action WHEN 'acknowledge' THEN 'Reconocida' WHEN 'review' THEN 'En revisión'
+                                     WHEN 'conclude' THEN 'Concluida' WHEN 'reopen' THEN 'Reabierta'
+                                     ELSE x.action END || ' · '
+                              || coalesce(nullif(u.full_name,''), u.username, 'Sistema')
+                              || coalesce(' · ' || nullif(x.note,''), ''), ' | ' ORDER BY x.at, x.id)
+            FROM event_actions x LEFT JOIN users u ON u.id=x.actor_id WHERE x.event_id=e.id) AS action_log
+""" + ALERT_SCOPE + """
+    ORDER BY e.opened_at DESC, e.id DESC
+    LIMIT :limit
+"""

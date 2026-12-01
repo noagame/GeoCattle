@@ -77,6 +77,12 @@ def api_client(monkeypatch):
             return [{'day': date(2026, 11, 21), 'hardware_id': 'C1', 'name': 'Collar 1', 'samples': 4, 'positions': 3}]
         if sql == reports.TELEMETRY_READINGS:
             return [{'hardware_id': 'C1', 'seq': 7, 'observed_at': NOW, 'gnss_valid': True, 'latitude': -38.7}]
+        if sql == reports.ALERT_TRACE:
+            assert params['tz'] == 'America/Santiago'
+            return [{'id': uuid4(), 'opened_at': NOW, 'resolved_at': None, 'type': 'escape', 'severity': 'critical',
+                     'condition': 'active', 'attention': 'acknowledged', 'diio': '00123', 'animal_name': 'Vaca 1',
+                     'hardware_id': 'C1', 'latitude': -38.7, 'longitude': -72.6, 'actions': 1,
+                     'action_log': '2026-11-22 22:00 · Reconocida · Dueño QA · revisado en terreno'}]
         assert sql == reports.GATEWAYS
         return [{'id': uuid4(), 'name': 'Gateway 1', 'latitude': -38.75, 'status': 'Archivado'}]
 
@@ -85,7 +91,8 @@ def api_client(monkeypatch):
     monkeypatch.setattr(reports, 'rows', query_rows)
     monkeypatch.setattr(reports, 'one', lambda db, sql, **params:
                         dict(readings=4, collars=1, days=1, first_at=NOW, last_at=NOW) if sql == reports.TELEMETRY_SUMMARY
-                        else dict(collars=1, gateways=1, withdrawn_collars=0, withdrawn_gateways=1))
+                        else dict(alerts=1, active=1, resolved=0, critical=1, pending_attention=0)
+                        if sql == reports.ALERT_SUMMARY else dict(collars=1, gateways=1, withdrawn_collars=0, withdrawn_gateways=1))
     with TestClient(app) as client:
         yield client, actor
 
@@ -140,8 +147,8 @@ def test_inventory_and_download_formats(api_client):
     assert len(exported) == 7 and exported[0]['Cumple'] == 'Sí' and exported[0]['Origen'] == 'Simulado'
     assert client.get(f'{BASE}/general?format=csv').status_code == 422
     for kind, names in (('metricas', ['Métricas']), ('dispositivos', ['Collares', 'Gateways']),
-                        ('telemetria', ['Lecturas']), ('diario', ['Registro diario']),
-                        ('general', ['Métricas', 'Collares', 'Gateways', 'Registro diario'])):
+                        ('telemetria', ['Lecturas']), ('diario', ['Registro diario']), ('alertas', ['Alertas']),
+                        ('general', ['Métricas', 'Collares', 'Gateways', 'Registro diario', 'Alertas'])):
         response = client.get(f'{BASE}/{kind}?format=xlsx')
         assert response.status_code == 200
         book = load_workbook(BytesIO(response.content))
@@ -161,3 +168,19 @@ def test_telemetry_history_preview_and_csv(api_client):
     assert (reading['ID de hardware'], reading['Secuencia'], reading['GPS válido'], reading['Origen']) == ('C1', '7', 'Sí', 'Simulado')
     day, = csv.DictReader(StringIO(client.get(f'{BASE}/diario?days=7&format=csv').content.decode('utf-8-sig')), delimiter=';')
     assert (day['Día'], day['Lecturas'], day['Con posición']) == ('2026-11-21', '4', '3')
+
+
+def test_alert_trace_preview_csv_and_roles(api_client):
+    client, actor = api_client
+    data = client.get(f'{BASE}/alertas?days=7').json()
+    assert data['summary'] == {'alerts': 1, 'active': 1, 'resolved': 0, 'critical': 1, 'pending_attention': 0}
+    alert, = data['alerts']
+    assert (alert['type'], alert['severity'], alert['condition'], alert['attention']) == (
+        'Fuera de geocerca', 'Crítica', 'Activa', 'Reconocida')
+    response = client.get(f'{BASE}/alertas?days=7&format=csv')
+    row, = csv.DictReader(StringIO(response.content.decode('utf-8-sig')), delimiter=';')
+    assert (row['Alerta'], row['DIIO'], row['Origen'], row['Latitud']) == ('Fuera de geocerca', '00123', 'Simulado', '-38,7')
+    assert 'Reconocida · Dueño QA' in row['Registro de acciones']
+    for role in ('worker', 'veterinarian'):
+        actor.role = role
+        assert client.get(f'{BASE}/alertas').status_code == 403

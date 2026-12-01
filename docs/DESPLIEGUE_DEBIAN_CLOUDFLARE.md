@@ -2,6 +2,8 @@
 
 Cloudflare publica `https://geocattle.example.com`. El conector abre conexiones salientes hacia Cloudflare y entrega la web y `/api` a `http://web:80` en Docker. La configuración de producción elimina las publicaciones de puertos de nginx y PostgreSQL. La API, el worker y la base permanecen en redes de Compose. MQTT, ChirpStack y USB quedan fuera del túnel.
 
+Si vas a instalar el servidor espejo sin una cuenta de Cloudflare, sigue la variante de [HTTPS directo con Caddy](DESPLIEGUE_SERVIDOR_ESPEJO.md#sin-cloudflare--https-directo-con-caddy).
+
 ## Instalar Docker Engine y Compose
 
 En Debian 12 (Bookworm) o 13 (Trixie), instala Docker desde su repositorio APT oficial. El bloque toma la versión de `/etc/os-release`. Si el servidor ya tiene Docker de Debian, Podman u otro runtime, inventaría primero sus contenedores y volúmenes y resuelve los conflictos de paquetes según la guía oficial.

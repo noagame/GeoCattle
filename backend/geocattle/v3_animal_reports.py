@@ -98,8 +98,11 @@ REPORTS: dict[ReportKind, Report] = {
            JOIN animal_holdings h ON h.id=s.animal_holding_id AND h.farm_id=s.farm_id
            JOIN selected a ON a.id=h.animal_id AND a.farm_id=h.farm_id
            JOIN users u ON u.id=s.created_by
-           WHERE s.due_at>=:start_at AND s.due_at<:end_at
-             AND NOT EXISTS (SELECT 1 FROM health_schedules n WHERE n.target_schedule_id=s.id)""", 'due_at DESC, id'),
+           WHERE NOT EXISTS (SELECT 1 FROM health_schedules n WHERE n.target_schedule_id=s.id)
+             AND s.due_at>=:start_at
+             AND (s.due_at<:end_at OR s.operation NOT IN ('complete','cancel'))""",
+        # La agenda mira hacia adelante: incluye las atenciones pendientes posteriores al período, primero la más próxima.
+        "due_at>=:as_of DESC, CASE WHEN due_at>=:as_of THEN due_at END, due_at DESC, id"),
     'mediciones': Report(
         ('DIIO', 'Bovino', 'Medición ID', 'Fecha de medición', 'Peso (kg)', 'Altura (cm)', 'Autor'),
         """SELECT a.diio,a.name,m.id,m.measured_at,m.weight_kg,m.height_cm,u.full_name

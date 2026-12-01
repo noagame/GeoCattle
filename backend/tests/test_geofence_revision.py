@@ -54,7 +54,10 @@ def test_sector_and_identity_cannot_cross_farms(v3):
     a,b=sector(owner,'Own sector'),sector(other,'Foreign sector')
     foreign=other.post('/api/v1/geofences',json=fence_body([b])).json()
     assert owner.post('/api/v1/geofences',json=fence_body([a,b])).status_code==403
-    assert owner.post('/api/v1/geofences',json=fence_body([a],geofence_key=foreign['geofence_key'],expected_version=1)).status_code==403
+    for key in (foreign['geofence_key'], str(uuid4())):
+        denied = owner.post('/api/v1/geofences', json=fence_body([a], geofence_key=key, expected_version=1))
+        assert denied.status_code == 403
+        assert denied.json() == {'detail': 'Recurso no autorizado para este predio'}
     assert owner.get('/api/v1/geofences').json()['items']==[]
     worker=v3.client('worker')
     assert worker.post('/api/v1/geofences',json=fence_body([a])).status_code==403

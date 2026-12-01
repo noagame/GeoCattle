@@ -9,15 +9,23 @@ import type { Gateway } from './v3types';
 import { gatewayStatus, hasGatewayPosition } from './gatewayCoordinates';
 import { useMirror } from './MirrorMode';
 
+export type MapFocus = { latitude: number; longitude: number; label: string; observed_at?: string | null };
+// Enlace al panel general con el mapa centrado en una posición registrada.
+export function mapFocusHash(focus: MapFocus) {
+  const query = new URLSearchParams({ lat: String(focus.latitude), lng: String(focus.longitude), label: focus.label });
+  if (focus.observed_at) query.set('at', focus.observed_at);
+  return `overview?${query}`;
+}
 export type CollarLocation = { hardware_id: string; latitude: number; longitude: number; observed_at: string; stale: boolean };
 export type Point = [number, number]; // Leaflet [latitud, longitud]; GeoJSON usa el orden inverso.
 const statusColors = { normal: '#2c8d65', warning: '#bc821f', critical: '#c1534f', unknown: '#7a8580' };
 const staleColor = '#77887c';
-const allLayers = { fences: true, gateways: true };
+const allLayers = { animals: true, fences: true, gateways: true };
 type MapLayer = keyof typeof allLayers;
 type MapSelection = { layer: MapLayer; id: string };
 type MapLocationGroup = { layer: MapLayer; items: { id: string; label: string; focus: () => void }[] };
 const locationLabels = {
+  animals: { label: 'Animales', icon: MapPin, all: 'Todas las posiciones', empty: 'Sin posiciones válidas', hide: 'Ocultar animales', hidden: 'Animales ocultos' },
   fences: { label: 'Geocercas', icon: Fence, all: 'Todas las geocercas', empty: 'Sin geocercas', hide: 'Ocultar geocercas', hidden: 'Geocercas ocultas' },
   gateways: { label: 'Gateways', icon: Radio, all: 'Todos los gateways', empty: 'Sin ubicación', hide: 'Ocultar gateways', hidden: 'Gateways ocultos' },
 };
@@ -333,7 +341,7 @@ function GatewayMarker({ gateway, onMove, onDetail, onSelect, selected=false, dr
   </Marker>;
 }
 
-export function CattleMap({ animals = [], geofences = [], gateways = [], history = [], collars = [], onAnimal, drawPoints = [], drawHoles = [], onPoint, height = 'main', externalTiles = false, focusPoints = [], fitRequest = 0, drawVertices = [], selectedVertex, onVertexSelect, onVertexMove, onVertexDragStart, gatewayDraft, onGatewayMove, onGateway, selectedGatewayId, watchedFenceId, interactiveLegend = false }: {
+export function CattleMap({ animals = [], geofences = [], gateways = [], history = [], collars = [], onAnimal, drawPoints = [], drawHoles = [], onPoint, height = 'main', externalTiles = false, focusPoints = [], fitRequest = 0, drawVertices = [], selectedVertex, onVertexSelect, onVertexMove, onVertexDragStart, gatewayDraft, onGatewayMove, onGateway, selectedGatewayId, watchedFenceId, interactiveLegend = false, focusMarker }: {
   gatewayDraft?: Gateway; onGatewayMove?: (point: Point) => void; onGateway?: (gateway: Gateway) => void; selectedGatewayId?: string | null;
   collars?: CollarLocation[]; animals?: Animal[]; geofences?: Geofence[]; gateways?: Gateway[]; history?: Telemetry[]; onAnimal?: (animal: Animal) => void;
   drawPoints?: Point[]; drawHoles?: Point[][]; onPoint?: (point: Point) => void; height?: 'main' | 'small' | 'editor'; externalTiles?: boolean;
@@ -342,6 +350,7 @@ export function CattleMap({ animals = [], geofences = [], gateways = [], history
   onVertexSelect?: (id: string) => void; onVertexMove?: (id: string, point: Point) => void; onVertexDragStart?: () => void;
   watchedFenceId?: string;
   interactiveLegend?: boolean;
+  focusMarker?: MapFocus | null;
 }) {
   const { replica } = useMirror();
   const [map, setMap] = useState<L.Map | null>(null);
@@ -410,9 +419,10 @@ export function CattleMap({ animals = [], geofences = [], gateways = [], history
     locatedGateways.forEach(g => points.push([g.latitude!, g.longitude!]));
     if (gatewayDraft && hasGatewayPosition(gatewayDraft)) points.push([gatewayDraft.latitude!,gatewayDraft.longitude!]);
     collars.forEach(c => points.push([c.latitude, c.longitude]));
+    if (focusMarker) points.push([focusMarker.latitude, focusMarker.longitude]);
     history.filter(validPosition).forEach(t => points.push([t.latitude, t.longitude]));
     return points;
-  }, [mappedFences, positioned, locatedGateways, history, collars, gatewayDraft]);
+  }, [mappedFences, positioned, locatedGateways, history, collars, gatewayDraft, focusMarker]);
   const orderedHistory = useMemo(() => [...history].sort((a, b) => Date.parse(a.observed_at) - Date.parse(b.observed_at)), [history]);
   const fixes = orderedHistory.filter(validPosition);
   const tracks = useMemo(() => {
@@ -452,12 +462,20 @@ export function CattleMap({ animals = [], geofences = [], gateways = [], history
     setSelection({ layer: 'gateways', id: gateway.id });
     map.setView([gateway.latitude!, gateway.longitude!], Math.max(17, map.getZoom()), { animate: false });
   }
+  function selectAnimal(item: (typeof positioned)[number]) {
+    if (!map) return;
+    map.closePopup();
+    setVisibleLayers(current => current.animals ? current : { ...current, animals: true });
+    setSelection({ layer: 'animals', id: item.animal.id });
+    map.setView(item.point, Math.max(18, map.getZoom()), { animate: false });
+  }
   function changeLayerVisibility(layer: MapLayer, shown: boolean) {
     setVisibleLayers(current => ({ ...current, [layer]: shown }));
     setSelection(current => shown || current?.layer === layer ? null : current);
     if (shown && map) {
       const area = L.latLngBounds([]);
       if (layer === 'fences') mappedFences.forEach(fence => area.extend(fence.bounds));
+      else if (layer === 'animals') positioned.forEach(({ point }) => area.extend(point));
       else locatedGateways.forEach(gateway => area.extend([gateway.latitude!, gateway.longitude!]));
       if (area.isValid()) {
         map.closePopup();
@@ -474,6 +492,11 @@ export function CattleMap({ animals = [], geofences = [], gateways = [], history
     }
   }
   const legendGroups: MapLocationGroup[] = showLegend ? [
+    { layer: 'animals', items: positioned.map(item => ({
+      id: item.animal.id,
+      label: `${item.animal.name || item.animal.diio} · ${age(item.animal.position_age_seconds)}${item.animal.position_status === 'fresh' ? '' : ' · vencida'}`,
+      focus: () => selectAnimal(item),
+    })) },
     { layer: 'fences', items: mappedFences.map(area => ({
       id: area.fence.id,
       label: area.fence.active ? area.fence.name : `${area.fence.name} · histórica v${area.fence.version}`,
@@ -523,14 +546,21 @@ export function CattleMap({ animals = [], geofences = [], gateways = [], history
               <Popup><div className="map-popup"><strong>Collar {c.hardware_id}</strong><span>{date(c.observed_at)}</span><span>{c.latitude.toFixed(6)}, {c.longitude.toFixed(6)}</span><span>{c.stale ? 'Posición histórica; no indica ubicación actual.' : 'Última posición válida recibida.'}</span></div></Popup>
             </Marker>;
           })}
-          {positioned.map(({ animal, telemetry: t, point }) => {
+          {visible.animals && positioned.map(({ animal, telemetry: t, point }) => {
             const stale = animal.position_status !== 'fresh';
-            return <CircleMarker key={animal.id} center={point} radius={6}
-              pathOptions={{ color: '#fff', weight: 2, fillColor: stale ? staleColor : statusColors[animal.status], fillOpacity: stale ? .65 : 1, dashArray: stale ? '3 2' : undefined }}>
-              <Tooltip direction="top">{animal.name || animal.diio} · {age(animal.position_age_seconds)}{stale && ' · posición vencida'}</Tooltip>
+            const chosen = selection?.layer === 'animals' && selection.id === animal.id;
+            return <CircleMarker key={`${animal.id}-${chosen}`} center={point} radius={chosen ? 10 : 6}
+              eventHandlers={showLegend ? { click: () => setSelection({ layer: 'animals', id: animal.id }) } : undefined}
+              pathOptions={{ color: chosen ? '#1d2b24' : '#fff', weight: chosen ? 3 : 2, fillColor: stale ? staleColor : statusColors[animal.status], fillOpacity: stale ? .75 : 1, dashArray: stale && !chosen ? '3 2' : undefined }}>
+              <Tooltip direction="top" permanent={chosen}>{animal.name || animal.diio} · {age(animal.position_age_seconds)}{stale && ' · posición vencida'}</Tooltip>
               <Popup><div className="map-popup"><strong>{animal.name || animal.diio}</strong><span>DIIO {animal.diio}</span><Badge status={animal.status} /><span>{age(animal.position_age_seconds)} · {animal.position_status === 'fresh' ? 'Posición vigente' : 'Posición vencida'}</span><span>Origen: {t.source === 'sim' ? 'simulado' : t.source === 'academic' ? 'nodo académico' : 'LoRaWAN'}</span>{onAnimal && <button onClick={() => onAnimal(animal)}>Ver ficha del animal →</button>}</div></Popup>
             </CircleMarker>;
           })}
+          {focusMarker && <Marker position={[focusMarker.latitude, focusMarker.longitude]} title={focusMarker.label} zIndexOffset={1000}
+            icon={L.divIcon({ className: 'map-focus-marker', html: '<span aria-hidden="true"></span>', iconSize: [26, 26], iconAnchor: [13, 13] })}>
+            <Tooltip permanent direction="top" offset={[0, -12]}>{focusMarker.label}</Tooltip>
+            <Popup><div className="map-popup"><strong>{focusMarker.label}</strong>{focusMarker.observed_at && <span>{date(focusMarker.observed_at)}</span>}<span>{focusMarker.latitude.toFixed(6)}, {focusMarker.longitude.toFixed(6)}</span><span>Posición registrada; no indica la ubicación actual.</span></div></Popup>
+          </Marker>}
           {drawPoints.length >= 3 && <MapPolygon positions={[drawPoints, ...drawHoles]} pathOptions={{ color: drawColor, fillColor: '#68b28e', fillOpacity: .25, weight: 2, dashArray: '5 4' }} />}
           {drawPoints.length === 2 && <Polyline positions={drawPoints} pathOptions={{ color: drawColor, weight: 2, dashArray: '5 4' }} />}
           {!drawVertices.length && drawPoints.map((p, i) => <CircleMarker key={i} center={p} radius={5} pathOptions={{ color: '#fff', fillColor: '#236b52', fillOpacity: 1, weight: 2 }}><Tooltip permanent direction="top">{i + 1}</Tooltip></CircleMarker>)}

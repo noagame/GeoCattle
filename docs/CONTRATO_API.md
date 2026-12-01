@@ -35,7 +35,7 @@ Base `/api/v1`. Fechas ISO 8601 con zona horaria y UUID textuales. GeoJSON WGS84
 - `POST /assignments` `{animal_id,device_id,effective_at?,replace:false}` → asignación. `replace:true` cierra explícitamente la anterior.
 - `POST /assignments/{id}/close` `{effective_at?}` (cuerpo opcional) → asignación cerrada. No crea otra asignación.
 - `POST /sectors` `{name}` → Sector.
-- `POST /geofences` `{sector_id,name,geometry:GeoJSONPolygon,expected_version:0,confirm_impact:true}` → Geofence (inicial expected_version 0; cambios conservan versiones).
+- `POST /geofences` `{sector_id,name,geometry:GeoJSONPolygon,expected_version:0,confirm_impact:true}` → Geofence. Para revisar, envía `geofence_key` y la versión activa en `expected_version`. Una clave ajena o inexistente devuelve 403. Una versión desactualizada devuelve 409. Se conservan las versiones anteriores.
 - `POST /pasture-assignments` `{animal_id,geofence_id,effective_at?}` → asignación.
 - `POST /events/{id}/actions` `{action:"acknowledge"|"review"|"conclude"|"reopen",note}` → Event. Atención y condición independientes.
 - `POST /devices/{id}/config` `{interval_seconds,expected_version}` → configuración solicitada pendiente. Confirmar aplicación mediante telemetría `config_version`.
@@ -64,7 +64,7 @@ Device: `{id,hardware_id,dev_eui,name,transport,enabled,interval_seconds,config_
 
 Sector: `{id,name}`. Geofence: `{id,sector_id,name,version,active,geometry,created_at}`. Event: `{id,animal_id,animal_name,diio,device_id,type,severity,condition:"active"|"resolved",attention:"pending"|"acknowledged"|"in_review"|"concluded",opened_at,resolved_at,detail,actions:[]}`.
 
-Errores `{detail:string}` con 401 sin sesión, 403 permisos/CSRF/predio, 409 conflicto versión/identidad/asociación, 422 validación. Las pantallas mantienen el estado anterior si falla una escritura.
+Errores `{detail:string}` con 401 sin sesión, 403 permisos/CSRF/predio, 409 conflicto versión/identidad/asociación, 413 cuerpo mayor que 2 MiB y 422 validación. Las pantallas mantienen el estado anterior si falla una escritura.
 
 
 ## Asociación actual e historial por animal
@@ -143,7 +143,9 @@ historial inmutable para corregirlo ni simular mediciones ausentes.
 
 Consultas de visualización, con sesión y predio autorizado:
 
-- `GET /hardware/overview`: última lectura y última posición válida por collar.
+- `GET /hardware/overview` devuelve la última lectura, la última posición válida y el estado de comunicación de cada collar del predio activo. Cada elemento incluye `assigned_animal` (`{id, name, diio}` o `null`) para la asociación vigente al consultar (`valid_from <= server_time` y `valid_to` nulo o posterior a `server_time`). `latest.animal_name` conserva el bovino de la lectura.
+  - `active_alerts` cuenta cada evento con `condition = 'active'` del predio vinculado al collar o al bovino asignado, una vez por evento.
+  - `group` es `red` si falta asignación o lectura, si `communication_status` difiere de `recent` o si existe una alerta de comunicación activa (`communication_timeout`). Los demás collares reciben `yellow` cuando tienen alertas activas y `green` cuando no las tienen.
 - `GET /hardware/telemetry?day=AAAA-MM-DD&hardware_id=REAL01&limit=100&offset=0`: historial del día en la zona horaria del predio, con paginación (máximo 500).
 - `GET /hardware/daily?hardware_id=REAL01&days=30`: conteos de muestras y extremos de temperatura; `days` entre 1 y 366.
 - `GET /hardware/receiver` devuelve el estado del predio activo a dueño o administrador. En el PC, si existe el archivo del puente USB, usa ese estado con vigencia de 30 s. Una instalación de producción fuera de réplica recurre al último estado de la T3, con vigencia de 90 s desde su recepción en el servidor, cuando falta el archivo USB. En réplica consulta el [estado replicado del predio](#estado-usb-en-modo-espejo). Para el predio simulado devuelve estado no disponible.
@@ -184,16 +186,16 @@ La invitación dura 48 horas y se utiliza una sola vez. `POST /v3/invitations` d
 - `GET /v3/animal-reports/{kind}` consulta el predio activo para dueño, administrador con predio, veterinario o trabajador. `kind` admite `inventario`, `sanidad`, `agenda`, `mediciones`, `observaciones`, `asignaciones`, `alertas` y `actividad`. `animal_id` es opcional y se valida dentro del predio.
 - `start` y `end` son fechas inclusivas en la zona horaria del predio. Una fecha consulta ese día. Sin fechas se usa el día actual del predio. El período admite hasta 366 días. El inventario muestra el estado actual.
 - El JSON devuelve `columns`, hasta 25 filas en `items`, `total`, `timezone`, `start` y `end`. `format=xlsx` y `format=csv` descargan todas las filas del mismo filtro. Si el resultado supera 50.000 filas, ambos formatos responden 422 para acotar el filtro. Un resultado vacío conserva los encabezados.
-- Sanidad incluye únicamente eventos efectivos. Cada producto tiene una fila con el mismo identificador del evento. Los eventos sin producto ocupan una fila. Agenda muestra la última versión de cada atención, incluidas completadas y canceladas, por fecha planificada. Asignaciones muestra vigencias que intersectan el período. Alertas usa fecha de apertura. Actividad agrupa por día, bovino y origen. Las cifras de movimiento indican muestras.
+- Sanidad incluye únicamente eventos efectivos. Cada producto tiene una fila con el mismo identificador del evento. Los eventos sin producto ocupan una fila. Agenda muestra la última versión de cada atención, incluidas completadas y canceladas, con fecha planificada en el período, y además las pendientes programadas después del período. Ordena primero las próximas, de la más cercana a la más lejana, y luego las pasadas de la más reciente a la más antigua. Asignaciones muestra vigencias que intersectan el período. Alertas usa fecha de apertura. Actividad agrupa por día, bovino y origen. Las cifras de movimiento indican muestras.
 
 ### Indicadores del predio
 
 Los reportes `totales`, `serie-alertas`, `ranking-movimiento` y `ranking-salidas` usan la misma URL y formatos que los registros. Requieren sesión de dueño o administrador con un predio activo. El filtro `animal_id` se reserva para los reportes de registros.
 
 - `totales` devuelve el corte actual con bovinos activos de permanencia vigente, collares inventariados y asignados, y el número y nombre de los módulos habilitados.
-- `serie-alertas` admite `grain=day|week|month` y `alert_type=all` o un tipo de alerta. Cuenta aperturas por hora local, con semanas desde el lunes e intervalos recortados al rango solicitado. Incluye intervalos con cero aperturas y días con lecturas ligadas a una asignación.
+- `serie-alertas` admite `grain=day|week|month` y `alert_type=all` o un tipo de alerta. Cuenta aperturas por hora local, con semanas desde el lunes e intervalos recortados al rango solicitado. Incluye intervalos con cero aperturas y días con lecturas ligadas a una asignación. Ordena del intervalo más reciente al más antiguo.
 - `ranking-movimiento` usa la proporción de muestras en movimiento entre las clasificadas como movimiento o reposo. `ranking-salidas` cuenta alertas `escape` abiertas en el período e indica sus geocercas. Para la cobertura de salidas usa posiciones GNSS válidas durante una asignación de pastoreo.
-- Para asignar un puesto, los rankings de la primera versión exigen 10 muestras válidas para su métrica y cobertura de al menos la mitad de los días transcurridos del período. El ranking de salidas además exige una alerta registrada. Los empates comparten puesto y las filas con cobertura insuficiente muestran sus cifras observadas sin puesto.
+- Los rankings incluyen solo bovinos con collar asignado en algún momento del período. «Días con collar asignado» cuenta los días locales del período con una asignación vigente, sin pasar del día actual. Para asignar un puesto exigen 10 muestras válidas para su métrica y datos en al menos la mitad de esos días. El ranking de salidas además exige una alerta registrada. Los empates comparten puesto. Las filas sin puesto muestran sus cifras observadas y la cobertura `Insuficiente`, `Sin lecturas` (movimiento) o `Sin posiciones` (salidas).
 
 ### Exportaciones tabulares
 
@@ -212,7 +214,8 @@ Todas las rutas siguientes son `GET` y usan el predio autorizado seleccionado en
 | `/v3/owner-exports/dispositivos` | `summary` con `collars`, `gateways`, `withdrawn_collars`, `withdrawn_gateways`; `collars` y `gateways` con hasta cinco registros de cada tipo. | `format=xlsx` (`Collares`, `Gateways`, `Metadatos`) o `format=csv` (una tabla con `Tipo` = `Collar` o `Gateway`, celdas vacías para campos no aplicables). |
 | `/v3/owner-exports/telemetria` | `summary` con `readings`, `collars`, `days`, `first_at`, `last_at`; `daily` con hasta 60 filas del registro diario. | `format=xlsx` (`Lecturas`, `Metadatos`) o `format=csv`: cada lectura del período con collar, DIIO y bovino, secuencia, observación, recepción, GPS, temperatura, actividad, movimiento y batería. 422 sobre 50.000 filas. |
 | `/v3/owner-exports/diario` | Igual que `telemetria`. | `format=xlsx` (`Registro diario`, `Metadatos`) o `format=csv`: una fila por día local y collar con lecturas, posiciones, temperaturas mín./máx., reposo/movimiento, batería mín./máx. y primera/última lectura. |
-| `/v3/owner-exports/general` | No disponible. | `format=xlsx` (`Métricas`, `Collares`, `Gateways`, `Registro diario`, `Metadatos`). |
+| `/v3/owner-exports/alertas` | `summary` con `alerts`, `active`, `resolved`, `critical`, `pending_attention`; `alerts` con hasta 20 alertas recientes y etiquetas en español. Incluye las alertas abiertas antes del corte que siguieron activas o se resolvieron dentro del período. | `format=xlsx` (`Alertas`, `Metadatos`) o `format=csv`: apertura, resolución, duración, alerta, severidad, condición, atención, DIIO, bovino, collar, geocerca y versión, última posición válida del evento (vacía sin fix), acciones y su registro con fecha, actor y nota. 422 sobre 50.000 filas. |
+| `/v3/owner-exports/general` | No disponible. | `format=xlsx` (`Métricas`, `Collares`, `Gateways`, `Registro diario`, `Alertas`, `Metadatos`). |
 
 - **Período**: `start` y `end` (`AAAA-MM-DD`, inclusivos, hasta 366 días) se interpretan en la zona del predio. Si falta solo uno, se usa el que se informó; si faltan ambos, se usa el día local actual. Alternativamente, `days=7` o `days=30` incluye hoy y los días anteriores. Los conteos usan de medianoche inicial hasta la medianoche posterior al último día, sin contar observaciones futuras. Los rangos invertidos, demasiado largos o combinados con `days` devuelven 422. La vista previa devuelve `farm_id`, `farm_name`, `environment`, `origin`, `timezone`, `start`, `end` y `generated_at`.
 - **Origen**: los predios de simulación solo incluyen `telemetry.source='sim'`; los demás, `academic` o `lorawan`. Las recepciones y eventos enlazados respetan esa misma selección. Asignaciones, inventario y métricas HTTP se limitan al ámbito del predio; no se cruzan con otros entornos. Se indica el origen en `Metadatos` y en cada fila CSV. Los KPI excluyen los collares retirados al generar y, para recepciones, también gateways retirados o archivados. El informe de dispositivos incluye las bajas con fecha y motivo cuando constan. Los motivos de retiro de collar se toman del mantenimiento de tipo retiro; los gateways no registran motivo de archivo.

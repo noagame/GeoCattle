@@ -110,7 +110,7 @@ export function query(values: Record<string, string>) {
 }
 
 export type OwnerExportPeriod = { days: '7' | '30' } | { start: string; end: string };
-export function ownerExportPath(kind: 'metricas' | 'dispositivos' | 'telemetria' | 'diario' | 'general', period: OwnerExportPeriod,
+export function ownerExportPath(kind: 'metricas' | 'dispositivos' | 'telemetria' | 'diario' | 'alertas' | 'general', period: OwnerExportPeriod,
   format: 'json' | 'csv' | 'xlsx' = 'json') {
   return `/v3/owner-exports/${kind}${query({ ...period, format })}`;
 }

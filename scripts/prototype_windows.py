@@ -185,7 +185,9 @@ def ensure_frontend():
     try:
         npm = shutil.which('npm')
         if npm:
-            if not (FRONTEND / 'node_modules').exists():
+            # Una instalación hecha desde Linux/WSL deja los atajos sin .cmd y Windows no encuentra tsc.
+            tools = FRONTEND / 'node_modules' / '.bin'
+            if not all((tools / (name + ('.cmd' if os.name == 'nt' else ''))).exists() for name in ('tsc', 'vite')):
                 subprocess.run([npm, 'ci'], cwd=FRONTEND, check=True)
             subprocess.run([npm, 'run', 'build'], cwd=FRONTEND, check=True)
         elif shutil.which('docker'):

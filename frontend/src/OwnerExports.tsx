@@ -3,7 +3,7 @@ import { Download } from 'lucide-react';
 import { downloadFile, message, ownerExportPath, useData, type OwnerExportPeriod } from './api';
 import { ReportDownloads } from './ReportDownloads';
 import { dateInputValue, Empty, ErrorNotice, Loading, PageTitle, Panel, PanelTitle, ScrollRegion, SectionTabs } from './ui';
-import type { OwnerDevicesExport, OwnerMetric, OwnerMetricsExport, OwnerTelemetryExport } from './v3types';
+import type { OwnerAlertsExport, OwnerDevicesExport, OwnerMetric, OwnerMetricsExport, OwnerTelemetryExport } from './v3types';
 
 const number = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 4 });
 const statusLabel = { 'Sí': 'Cumple', 'No': 'No cumple', 'Sin datos': 'Sin datos' };
@@ -88,6 +88,35 @@ function TelemetryPreview({ data }: { data: OwnerTelemetryExport }) {
   </div>;
 }
 
+function AlertPreview({ data }: { data: OwnerAlertsExport }) {
+  const { summary, alerts } = data;
+  if (!summary.alerts) return <Empty title="Sin alertas en este período"
+    description="No hubo alertas abiertas ni vigentes en las fechas elegidas." />;
+  return <div className="owner-export-inventory">
+    <dl className="telemetry-summary">
+      <div><dt>Alertas</dt><dd>{number.format(summary.alerts)}</dd></div>
+      <div><dt>Activas</dt><dd>{number.format(summary.active)}</dd></div>
+      <div><dt>Resueltas</dt><dd>{number.format(summary.resolved)}</dd></div>
+      <div><dt>Críticas</dt><dd>{number.format(summary.critical)}</dd></div>
+      <div><dt>Sin atender</dt><dd>{number.format(summary.pending_attention)}</dd></div>
+    </dl>
+    <p>Incluye las alertas abiertas antes del corte que siguieron activas o se resolvieron dentro del período. La descarga agrega la ubicación, la geocerca y el registro de acciones de cada una.</p>
+    <ScrollRegion className="owner-export-table" label="Vista previa de alertas">
+      <table>
+        <caption>Alertas más recientes <small>{alerts.length} en la vista previa · máximo 20</small></caption>
+        <thead><tr><th scope="col">Apertura / alerta</th><th scope="col">Bovino / collar</th><th scope="col">Estado</th><th scope="col">Resolución</th><th scope="col">Acciones</th></tr></thead>
+        <tbody>{alerts.map(alert => <tr key={alert.id}>
+          <th scope="row">{telemetryDate.format(new Date(alert.opened_at))}<small>{alert.type} · {alert.severity}</small></th>
+          <td>{alert.animal_name ? `${alert.animal_name} · ${alert.diio}` : 'Sin bovino'}<small>{alert.hardware_id}{alert.geofence_name ? ` · ${alert.geofence_name}` : ''}</small></td>
+          <td>{alert.condition}<small>Atención: {alert.attention}</small></td>
+          <td>{alert.resolved_at ? telemetryDate.format(new Date(alert.resolved_at)) : '—'}{alert.duration_minutes != null && <small>{number.format(alert.duration_minutes)} min</small>}</td>
+          <td>{number.format(alert.actions)}</td>
+        </tr>)}</tbody>
+      </table>
+    </ScrollRegion>
+  </div>;
+}
+
 export default function OwnerExports() {
   const [section, setSection] = useState('telemetry');
   const [preset, setPreset] = useState<'today' | '7' | '30' | 'custom'>('7');
@@ -99,6 +128,8 @@ export default function OwnerExports() {
   const metrics = useData<OwnerMetricsExport>(ownerExportPath('metricas', applied));
   const devices = useData<OwnerDevicesExport>(ownerExportPath('dispositivos', applied));
   const telemetry = useData<OwnerTelemetryExport>(ownerExportPath('telemetria', applied));
+  const alerts = useData<OwnerAlertsExport>(ownerExportPath('alertas', applied));
+  const alertResult = alerts.loading || alerts.error ? null : alerts.data;
   const telemetryResult = telemetry.loading || telemetry.error ? null : telemetry.data;
   const telemetryPeriod = telemetryResult ? { start: telemetryResult.start, end: telemetryResult.end } : applied;
   const metricResult = metrics.loading || metrics.error ? null : metrics.data;
@@ -115,6 +146,7 @@ export default function OwnerExports() {
     metrics.reload();
     devices.reload();
     telemetry.reload();
+    alerts.reload();
   }
 
   async function combinedDownload() {
@@ -178,6 +210,16 @@ export default function OwnerExports() {
       <ErrorNotice error={telemetry.error} retry={telemetry.reload} />
       {telemetry.loading && <Loading label="Consultando lecturas…" />}
       {telemetryResult && <TelemetryPreview data={telemetryResult} />}
+    </Panel> },
+      { id: 'alerts', label: 'Alertas', content: <Panel>
+      <PanelTitle title="Trazabilidad de alertas" subtitle="Una fila por alerta con apertura, resolución, bovino, collar, geocerca, última posición válida y las acciones de atención registradas. Hasta 50.000 filas por descarga."
+        action={<div role="group" aria-label="Descargas de alertas">
+          <ReportDownloads key={ownerExportPath('alertas', applied)} disabled={!alertResult?.summary.alerts}
+            path={format => ownerExportPath('alertas', alertResult ? { start: alertResult.start, end: alertResult.end } : applied, format)} />
+        </div>} />
+      <ErrorNotice error={alerts.error} retry={alerts.reload} />
+      {alerts.loading && <Loading label="Consultando alertas…" />}
+      {alertResult && <AlertPreview data={alertResult} />}
     </Panel> },
       { id: 'devices', label: 'Dispositivos', content: <Panel>
       <PanelTitle title="Dispositivos implementados" subtitle="Las lecturas y recepciones se cuentan por período. Las asignaciones y los estados son actuales."

@@ -40,6 +40,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'scripts'))
+import docker_project  # noqa: E402
 from geocattle import mirror_tables  # noqa: E402
 
 RUNTIME = ROOT / '.runtime' / 'espejo'
@@ -461,6 +462,10 @@ def tunnel_command(values, direct=None, cloudflared='cloudflared', known_hosts=N
 
 def tunnel(args):
     RUNTIME.mkdir(parents=True, exist_ok=True)
+    if getattr(args, 'log', None):
+        # pythonw (tarea de Windows) no tiene consola: la salida va al registro.
+        log = open(args.log, 'a', encoding='utf-8', buffering=1)
+        sys.stdout = sys.stderr = log
     with exclusive_lock(RUNTIME / 'tunel.lock') as acquired:
         if not acquired:
             print('Ya hay un túnel del espejo en ejecución en este PC.')
@@ -529,15 +534,29 @@ def wait_port(port, process, timeout=30):
     return False
 
 
+def quiet_options():
+    # ssh no abre consola propia en Windows y escribe en el mismo registro que el túnel.
+    options = {'stdin': subprocess.DEVNULL}
+    try:
+        sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        pass
+    else:
+        options.update(stdout=sys.stdout, stderr=subprocess.STDOUT)
+    if os.name == 'nt':
+        options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+    return options
+
+
 def run_tunnel(command, env, values, known_hosts=None):
     if not values.get('MIRROR_SSH_JUMP'):
-        return subprocess.run(command, env=env).returncode
-    jump = subprocess.Popen(jump_command(values, known_hosts), env=env)
+        return subprocess.run(command, env=env, **quiet_options()).returncode
+    jump = subprocess.Popen(jump_command(values, known_hosts), env=env, **quiet_options())
     try:
         if not wait_port(JUMP_LOCAL_PORT, jump):
             print('túnel: el servidor no aceptó el primer tramo SSH (cuenta, llave o reenvío)', flush=True)
             return jump.poll() if jump.poll() is not None else 255
-        return subprocess.run(command, env=env).returncode
+        return subprocess.run(command, env=env, **quiet_options()).returncode
     finally:
         if jump.poll() is None:
             jump.terminate()
@@ -556,19 +575,44 @@ def tunnel_arguments(args):
     return command
 
 
+def task_xml(python, arguments):
+    from xml.sax.saxutils import escape
+    account = os.environ.get('USERNAME') or getpass.getuser()
+    domain = os.environ.get('USERDOMAIN')
+    user = escape(f'{domain}\\{account}' if domain else account)
+    return f'''<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{escape(str(python))}</Command><Arguments>{escape(arguments)}</Arguments><WorkingDirectory>{escape(str(ROOT))}</WorkingDirectory></Exec></Actions>
+</Task>
+'''
+
+
 def install_task(args):
     if os.name != 'nt':
         raise MirrorError('install-task es para el PC Windows del campo.')
     RUNTIME.mkdir(parents=True, exist_ok=True)
-    script = RUNTIME / 'tunel.cmd'
+    # pythonw directo, sin .cmd: un .cmd abre una consola que reaparece cada minuto si se cierra.
     python = ROOT / '.venv/Scripts/pythonw.exe'
     if not python.exists():
+        python = Path(sys.executable).with_name('pythonw.exe')
+    if not python.exists():
         python = Path(sys.executable)
-    invocation = ' '.join(f'"{part}"' for part in [str(python), *tunnel_arguments(args)])
-    script.write_text(f'@echo off\ncd /d "{ROOT}"\n{invocation} >> "{RUNTIME / "tunel.log"}" 2>&1\n',
-                      encoding='utf-8', newline='\r\n')
-    subprocess.run(['schtasks', '/Create', '/F', '/TN', TASK_NAME, '/SC', 'ONLOGON', '/RL', 'LIMITED',
-                    '/TR', f'"{script}"'], check=True)
+    arguments = subprocess.list2cmdline([*tunnel_arguments(args), '--log', str(RUNTIME / 'tunel.log')])
+    (RUNTIME / 'tunel.cmd').unlink(missing_ok=True)
+    # /SC ONLOGON crea un disparador para cualquier usuario y exige administrador. El XML limita
+    # el disparador y la ejecución a la cuenta actual, que puede registrarlo sin elevación.
+    definition = RUNTIME / 'tarea.xml'
+    definition.write_text(task_xml(python, arguments), encoding='utf-16')
+    subprocess.run(['schtasks', '/Create', '/F', '/TN', TASK_NAME, '/XML', str(definition)], check=True)
     print('Tarea "GeoCattle Espejo" creada: abre el túnel al iniciar sesión. Registro en .runtime/espejo/tunel.log')
     print('Para iniciarla ahora: schtasks /Run /TN "GeoCattle Espejo"')
     return 0
@@ -576,10 +620,9 @@ def install_task(args):
 
 # ------------------------------------------------------------------ servidor
 def compose(args):
-    import docker_project
     path = (args.env_file or SERVER_ENV).resolve()
     values = docker_project.read_config(path, 'production')
-    ns = argparse.Namespace(environment='production', profile=['cloudflare', 'mirror'])
+    ns = argparse.Namespace(environment='production', profile=[docker_project.public_edge(values), 'mirror'])
     command = docker_project.compose_command(ns, path)
     for extra in args.compose_file or []:
         command += ['-f', str(Path(extra).resolve())]
@@ -606,6 +649,7 @@ def server_init(args):
     path = args.env_file or SERVER_ENV
     additions = {'MIRROR_SYNC_KEY': secrets.token_urlsafe(36), 'MIRROR_SOURCE_ENVIRONMENT': 'development'}
     current = read_env(path)
+    edge = docker_project.public_edge(current)
     added = []
     if not args.skip_secrets:
         # Los secretos TOTP llegan cifrados desde el PC: el servidor usa la misma clave.
@@ -625,8 +669,9 @@ def server_init(args):
     if added:
         print(f'Agregado a {path.name}: {", ".join(added)}')
     if not getattr(args, 'managed', False):
+        env_option = f'--env-file {shlex.quote(str(args.env_file))} ' if args.env_file else ''
         print('Arranca con: python3 scripts/docker_project.py start --environment production '
-              '--profile cloudflare --profile mirror')
+              f'{env_option}--profile {edge} --profile mirror')
     return 0
 
 
@@ -711,7 +756,6 @@ def subscribe(args):
             print('Sin cambios.')
             return 1
     if not args.no_backup:
-        import docker_project
         command, env, values = compose(args)
         docker_project.backup(command, env, values)
     psql(args, f'TRUNCATE TABLE {table_list()} CASCADE;')
@@ -892,7 +936,6 @@ def connect_mirror(args):
 
 
 def verify_server(args):
-    import docker_project
     try:
         command, env, values = compose(args)
         docker_project.validate_mirror(values)
@@ -915,7 +958,6 @@ def mfa_restart_pending():
 
 
 def configure_server(args, values, payload):
-    import docker_project
     key = checked_secret(payload.get('mfa_key'), 'MFA_ENCRYPTION_KEY del PC')
     line = payload.get('pubkey', '')
     if not PUBKEY.fullmatch(line):
@@ -933,7 +975,7 @@ def configure_server(args, values, payload):
     if pending.exists():
         print('Aplicando la clave MFA a los servicios del espejo…', flush=True)
         if docker_project.main(['start', '--environment', 'production', '--env-file', str(args.env_file or SERVER_ENV),
-                                '--profile', 'cloudflare', '--profile', 'mirror']):
+                                '--profile', docker_project.public_edge(values), '--profile', 'mirror']):
             raise MirrorError('El arranque del espejo quedó pendiente. Revisa Docker y vuelve a conectar desde el PC.')
         pending.unlink()
     else:
@@ -968,7 +1010,6 @@ def subscribe_from_pc(args, payload):
 def pc_remote(args):
     # Solo se usa con la cuenta SSH personal en Linux. Serializa los intentos del PC en este despliegue.
     import fcntl
-    from docker_project import ProjectError
     args.env_file = SERVER_ENV
     args.compose_file = None
     try:
@@ -989,12 +1030,9 @@ def pc_remote(args):
         args.managed = args.host_account = args.yes = True
         args.skip_secrets = args.no_backup = False
         args.host_keys = None
-        try:
-            if args.step == 'configure':
-                return configure_server(args, values, payload)
-            return subscribe_from_pc(args, payload)
-        except ProjectError as error:
-            raise MirrorError(str(error)) from error
+        if args.step == 'configure':
+            return configure_server(args, values, payload)
+        return subscribe_from_pc(args, payload)
 
 
 # ------------------------------------------------------------------ CLI
@@ -1058,6 +1096,7 @@ def main(argv=None):
     item.add_argument('--known-hosts', type=Path)
     item.add_argument('--direct', help='HOST:PUERTO sin Cloudflare (solo pruebas locales)')
     item.add_argument('--once', action='store_true')
+    item.add_argument('--log', type=Path, help='Archivo de registro (la tarea de Windows corre sin consola)')
     item = command('install-task', install_task, 'PC: tarea de Windows que abre el túnel al iniciar sesión')
     item.add_argument('--known-hosts', type=Path)
     item = command('server-init', server_init, 'Servidor: claves y archivos del espejo')
@@ -1082,7 +1121,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.handler(args) or 0
-    except (MirrorError, OSError, subprocess.CalledProcessError) as error:
+    except (MirrorError, docker_project.ProjectError, OSError, subprocess.CalledProcessError) as error:
         print(f'Error: {error}', file=sys.stderr)
         return 1
 

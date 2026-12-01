@@ -13,7 +13,8 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import text
 
-from geocattle.main import app
+from geocattle import main
+from geocattle.main import MAX_REQUEST_BODY_BYTES, app
 from geocattle.mirror_policy import CREATE_OWNER
 from geocattle.models import utcnow
 from geocattle.security import current_user, service_auth, token_hash
@@ -114,6 +115,18 @@ if settings().app_env == 'production':
     result = subprocess.run([sys.executable, '-c', source], env=env, cwd=tmp_path,
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
+
+
+def test_body_limit_rejects_fixed_length_and_chunked_json(monkeypatch):
+    monkeypatch.setattr(main, 'persist_request_metrics', lambda *_: None)
+    path = '/api/v1/auth/login'
+    headers = {'Content-Type': 'application/json'}
+    small = b'{}'
+    limit = b' ' * (MAX_REQUEST_BODY_BYTES - len(small))
+    with TestClient(app) as client:
+        assert client.post(path, content=small + limit, headers=headers).status_code == 422
+        assert client.post(path, content=small + limit + b' ', headers=headers).status_code == 413
+        assert client.post(path, content=iter((small, limit, b' ')), headers=headers).status_code == 413
 
 
 @pytest.mark.skipif(not os.environ.get('TEST_DATABASE_URL'), reason='Requiere PostgreSQL/PostGIS de QA')

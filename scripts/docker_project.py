@@ -7,6 +7,7 @@ Ejemplos:
   python scripts/docker_project.py start --environment development --owner-email owner@example.local --farm "Mi predio"
   python scripts/docker_project.py start --environment production --profile cloudflare
   python scripts/docker_project.py start --environment production --profile cloudflare --profile mirror
+  python scripts/docker_project.py start --environment production --profile caddy --profile mirror
 En simulación se cargan datos sintéticos. En desarrollo no se cargan y la
 captura USB se ejecuta aparte en el anfitrión. La creación de propietario
 requiere start en desarrollo o producción. Los volúmenes se conservan.
@@ -26,6 +27,8 @@ except ImportError:
     from configure import write_configuration
 
 ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_EDGES = ('cloudflare', 'caddy')
+CADDY_DOMAIN = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?')
 DOCKER_ACADEMIC = {
     'COMPOSE_PROJECT_NAME': 'geocattle-docker-academic',
     'POSTGRES_DB': 'geocattle_docker_academic',
@@ -93,20 +96,35 @@ def read_config(path, environment):
     return values
 
 
-def production_overrides(domain):
-    # Public origin, tunnel placeholder and V3 administrator password for a new .env.pilot.
-    return {'ALLOWED_HOSTS': f'{domain},localhost,127.0.0.1', 'ALLOWED_ORIGINS': f'https://{domain}',
-            'INVITATION_BASE_URL': f'https://{domain}', 'TUNNEL_TOKEN': 'TOKEN_FICTICIO_DE_CLOUDFLARE',
-            'V3_ADMIN_PASSWORD': secrets.token_urlsafe(18)}
+def public_edge(values):
+    edge = values.get('PUBLIC_EDGE', 'cloudflare')
+    if edge not in PUBLIC_EDGES:
+        raise ProjectError('PUBLIC_EDGE debe ser cloudflare o caddy en el archivo privado de producción.')
+    return edge
 
 
-def prepare(args):
+def production_overrides(domain, edge='cloudflare'):
+    values = {'PUBLIC_EDGE': edge}
+    if domain:
+        values.update(ALLOWED_HOSTS=f'{domain},localhost,127.0.0.1', ALLOWED_ORIGINS=f'https://{domain}',
+                      INVITATION_BASE_URL=f'https://{domain}', V3_ADMIN_PASSWORD=secrets.token_urlsafe(18))
+        if edge == 'caddy':
+            values['PUBLIC_DOMAIN'] = domain
+        else:
+            values['TUNNEL_TOKEN'] = 'TOKEN_FICTICIO_DE_CLOUDFLARE'
+    return values
+
+
+def prepare(args, edge):
     path = config_path(args)
     overrides = DOCKER_ACADEMIC if args.environment == 'development' else None
-    if args.domain:
+    if args.environment == 'production':
         if path.exists():
-            print(f'{path.name} ya existe: --domain no modifica una configuracion existente.')
-        overrides = production_overrides(args.domain)
+            if args.domain:
+                print(f'{path.name} ya existe: --domain no modifica una configuracion existente.')
+        elif edge == 'caddy' and not args.domain:
+            raise ProjectError('Para crear la configuración de Caddy, usa prepare --domain DOMINIO --profile caddy en production.')
+        overrides = production_overrides(args.domain, edge or 'cloudflare')
     write_configuration(args.environment, path, overrides)
     values = read_config(path, args.environment)
     print(f'Configuracion Docker: {path}')
@@ -119,7 +137,7 @@ def command_environment(values):
     for key in ('COMPOSE_PROFILES', 'COMPOSE_FILE', 'COMPOSE_ENV_FILES'):
         env.pop(key, None)
     if values.get('APP_ENV') == 'production':
-        env['COMPOSE_PROFILES'] = 'cloudflare'
+        env['COMPOSE_PROFILES'] = public_edge(values)
     return env
 
 
@@ -128,10 +146,12 @@ def compose_command(args, path):
                '-f', str(ROOT / 'compose.yaml')]
     if args.environment == 'development':
         command += ['-f', str(ROOT / 'compose.usb.yaml')]
-    if 'cloudflare' in args.profile:
+    if set(PUBLIC_EDGES).intersection(args.profile):
         command += ['-f', str(ROOT / 'compose.cloudflare.yaml')]
     if 'mirror' in args.profile:
         command += ['-f', str(ROOT / 'compose.mirror.yaml')]
+    if 'caddy' in args.profile:
+        command += ['-f', str(ROOT / 'compose.caddy.yaml')]
     profiles = list(dict.fromkeys(args.profile))
     if 'lorawan' in profiles and 'iot' not in profiles:
         profiles.insert(0, 'iot')  # ChirpStack uses the local broker.
@@ -141,9 +161,14 @@ def compose_command(args, path):
 
 
 def validate_cloudflare(values):
-    token = values.get('TUNNEL_TOKEN', '').strip()
-    if not token or token == 'TOKEN_FICTICIO_DE_CLOUDFLARE':
-        raise ProjectError('Configura TUNNEL_TOKEN en el archivo privado de producción.')
+    validate_production(values, 'cloudflare')
+
+
+def validate_production(values, edge):
+    if edge == 'cloudflare':
+        token = values.get('TUNNEL_TOKEN', '').strip()
+        if not token or token == 'TOKEN_FICTICIO_DE_CLOUDFLARE':
+            raise ProjectError('Configura TUNNEL_TOKEN en el archivo privado de producción.')
     url = values.get('INVITATION_BASE_URL', '')
     match = re.fullmatch(r'https://([a-z0-9-]+(?:\.[a-z0-9-]+)+)', url)
     origins = {origin.strip() for origin in values.get('ALLOWED_ORIGINS', '').split(',')}
@@ -151,11 +176,13 @@ def validate_cloudflare(values):
         raise ProjectError('ALLOWED_ORIGINS debe enumerar orígenes sin comodín.')
     if not match or url not in origins:
         raise ProjectError('Usa el mismo origen HTTPS público en INVITATION_BASE_URL y ALLOWED_ORIGINS.')
+    if edge == 'caddy' and (values.get('PUBLIC_DOMAIN') != match[1] or not CADDY_DOMAIN.fullmatch(match[1])):
+        raise ProjectError('PUBLIC_DOMAIN debe ser el nombre DNS público de INVITATION_BASE_URL.')
     hosts = {host.strip() for host in values.get('ALLOWED_HOSTS', '').split(',')}
     if not {match[1], 'localhost', '127.0.0.1'} <= hosts or any('*' in host for host in hosts):
         raise ProjectError('ALLOWED_HOSTS debe incluir el dominio público, localhost y 127.0.0.1 sin comodines.')
     if values.get('COOKIE_SECURE', '').lower() != 'true':
-        raise ProjectError('El perfil cloudflare requiere COOKIE_SECURE=true.')
+        raise ProjectError(f'El perfil {edge} requiere COOKIE_SECURE=true.')
     for key in ('POSTGRES_PASSWORD', 'APP_DATABASE_PASSWORD', 'SESSION_SECRET', 'INGEST_KEY'):
         if len(values.get(key, '').strip()) < 32:
             raise ProjectError(f'{key} requiere al menos 32 caracteres en producción.')
@@ -212,24 +239,31 @@ def main(argv=None):
     parser.add_argument('action', choices=('prepare', 'start', 'stop', 'status', 'logs', 'backup'))
     parser.add_argument('--environment', choices=('simulation', 'development', 'production'), default='simulation')
     parser.add_argument('--env-file', type=Path, help='Configuracion privada alternativa; no se sobrescribe')
-    parser.add_argument('--profile', action='append', choices=('iot', 'lorawan', 'cloudflare', 'mirror'), default=[])
+    parser.add_argument('--profile', action='append', choices=('iot', 'lorawan', *PUBLIC_EDGES, 'mirror'), default=[])
     parser.add_argument('--owner-email', help='Crear propietario de un entorno físico si no existe')
     parser.add_argument('--farm', help='Nombre del predio para ese nuevo propietario')
     parser.add_argument('--admin-email', help='Aprovisionar administrador V3 en producción con V3_ADMIN_PASSWORD')
     parser.add_argument('--domain', help='Dominio público de producción para un .env.pilot nuevo')
     args = parser.parse_args(argv)
+    profiles = set(args.profile)
+    edges = profiles.intersection(PUBLIC_EDGES)
+    if len(edges) > 1:
+        parser.error('Elige solo uno de --profile cloudflare o --profile caddy')
+    edge = next(iter(edges), None)
+    if edge and (args.environment != 'production' or profiles - {edge, 'mirror'}):
+        parser.error(f'El perfil {edge} usa production y se activa por separado de iot y lorawan')
+    if 'mirror' in profiles and not edge:
+        parser.error('El perfil mirror requiere --profile cloudflare o --profile caddy')
+    if args.environment == 'production' and args.action != 'prepare' and not edge:
+        parser.error('El despliegue de production requiere --profile cloudflare o --profile caddy')
     if args.domain:
         args.domain = args.domain.strip().lower()
         if args.environment != 'production' or args.action not in ('prepare', 'start'):
             parser.error('--domain requiere prepare o start en production')
         if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', args.domain) or args.domain in ('localhost', '127.0.0.1'):
             parser.error('Usa un dominio público sin esquema ni ruta, por ejemplo geocattle.example.com')
-    if 'cloudflare' in args.profile and (args.environment != 'production' or not set(args.profile) <= {'cloudflare', 'mirror'}):
-        parser.error('El perfil cloudflare usa production y se activa por separado de iot y lorawan')
-    if 'mirror' in args.profile and 'cloudflare' not in args.profile:
-        parser.error('El perfil mirror es el servidor espejo y requiere --profile cloudflare')
-    if args.environment == 'production' and args.action != 'prepare' and 'cloudflare' not in args.profile:
-        parser.error('El despliegue de production requiere --profile cloudflare')
+        if edge == 'caddy' and not CADDY_DOMAIN.fullmatch(args.domain):
+            parser.error('El perfil caddy requiere un nombre DNS público, por ejemplo 203-0-113-10.sslip.io')
     if bool(args.owner_email) != bool(args.farm):
         parser.error('--owner-email y --farm se usan juntos')
     if args.admin_email:
@@ -249,14 +283,18 @@ def main(argv=None):
             parser.error('Usa correos distintos para el propietario y el administrador V3')
     try:
         if args.action in ('prepare', 'start'):
-            path, values = prepare(args)
+            path, values = prepare(args, edge)
         else:
             path = config_path(args)
             values = read_config(path, args.environment)
+        if edge:
+            configured_edge = public_edge(values)
+            if edge != configured_edge:
+                raise ProjectError(f'{path.name} usa {configured_edge}. Indica --profile {configured_edge} según PUBLIC_EDGE.')
         if args.action == 'prepare':
             return 0
         if args.action == 'start' and args.environment == 'production':
-            validate_cloudflare(values)
+            validate_production(values, edge)
             if 'mirror' in args.profile:
                 validate_mirror(values)
                 if args.admin_email or args.owner_email:

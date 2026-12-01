@@ -156,10 +156,10 @@ def native(*, start=False):
 
 
 def docker(env_file, environment='development', *, exporting=False):
-    profiles = ['cloudflare'] if environment == 'production' else ['lorawan']
-    args = argparse.Namespace(environment=environment, env_file=env_file, profile=profiles)
+    args = argparse.Namespace(environment=environment, env_file=env_file)
     path = docker_project.config_path(args)
     values = docker_project.read_config(path, args.environment)
+    args.profile = [docker_project.public_edge(values)] if environment == 'production' else ['lorawan']
     env = docker_project.command_environment(values)
     command = docker_project.compose_command(args, path)
     pg = Postgres(values, command)

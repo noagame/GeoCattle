@@ -16,11 +16,11 @@ GeoCattle tiene dos instalaciones:
 | Rol | **Sistema principal.** Recibe los collares por USB, guarda todo y crea las cuentas. | **Copia de solo lectura** publicada en internet. |
 | Base de datos | PostgreSQL nativo, publicación lógica `geocattle_espejo`. | PostGIS en Docker, suscripción `geocattle_espejo`. |
 | Escrituras | Todas. | Ninguna directa: solicitudes de veterinario, órdenes del administrador y solicitudes de soporte quedan en una bandeja (`mirror_outbox`) que el PC recoge y aplica. |
-| Internet | Puede estar sin conexión; al volver se pone al día. | Publica la web por Cloudflare Tunnel; **no abre puertos de entrada**. |
+| Internet | Puede estar sin conexión; al volver se pone al día. | Publica la web por Cloudflare Tunnel o por HTTPS directo con Caddy. |
 
 ### Cómo se conectan
 
-El PC inicia todas las conexiones con **una sola cuenta SSH del servidor** (la del dueño del proyecto). No hay puertos nuevos en el servidor ni VPN.
+El PC inicia todas las conexiones con **una sola cuenta SSH del servidor** (la del dueño del proyecto). La réplica y la bandeja usan ese canal SSH.
 
 ```text
 PC ──ssh usuario@servidor (cuenta Linux normal, -L 18022 → 172.30.248.19:22)
@@ -28,6 +28,7 @@ PC ──ssh usuario@servidor (cuenta Linux normal, -L 18022 → 172.30.248.19:2
             ├─ -R 15432 → PostgreSQL del PC   ──► la base del servidor se suscribe aquí (PC → servidor)
             └─ -L 18095 → web:80 del servidor  ──► el worker del PC lee la bandeja (servidor → PC)
 Internet ──► Cloudflare ──► cloudflared (contenedor) ──► web:80   (solo la página web)
+Internet ──► Caddy (HTTPS directo, alternativa a Cloudflare) ──► web:80
 ```
 
 - **PC → servidor:** replicación lógica de PostgreSQL. Un cambio en el PC aparece en la web en menos de un segundo.
@@ -40,7 +41,7 @@ Internet ──► Cloudflare ──► cloudflared (contenedor) ──► web:8
 1. **Secretos.** `MFA_ENCRYPTION_KEY`, `MIRROR_REPLICA_PASSWORD`, `MIRROR_SYNC_KEY`, `TUNNEL_TOKEN` y las contraseñas de `.env.pilot` nunca se escriben en el chat, en registros, en tickets ni en Git. `pc-connect` intercambia las claves necesarias por la sesión SSH personal. Para comprobar que existen usa `grep -c '^CLAVE=' .env.pilot`, sin mostrar su valor. `.env.pilot` queda con `chmod 600`.
 2. **Cuentas de GeoCattle.** Crea la cuenta Linux para SSH en A1. Las cuentas de la aplicación, los predios y los factores TOTP llegan del PC. El perfil `mirror` rechaza `--admin-email` y `--owner-email`.
 3. **No borrar volúmenes.** Nunca `docker compose down -v`, `docker volume rm` ni `docker system prune --volumes`. En especial `espejo-ssh-keys`: si sus llaves cambian, el PC deja de conectarse porque fijó la huella. Tampoco regeneres las llaves SSH del host (`/etc/ssh/ssh_host_*`).
-4. **No abrir puertos** ni publicar `5432`, `15432`, `18084` u otros en el host. La web sale solo por Cloudflare Tunnel.
+4. **Puertos públicos.** Conserva el acceso SSH y deja `5432`, `15432` y `18084` sin publicar. Cloudflare Tunnel solo requiere salida. Con Caddy, abre TCP `80` y `443` para la web y opcionalmente UDP `443` para HTTP/3.
 5. **No editar** los `compose*.yaml`, el código ni `scripts/` del paquete. Si algo falla, informa el error tal cual al dueño del PC.
 6. **No ejecutar en el servidor** los comandos del PC (`pc-setup`, `pc-admin`, `keygen`, `tunnel`, `install-task`, `pc-status`, `pc-drop-slot`).
 7. Usa la llave **personal** para habilitar el acceso SSH en A1. `pc-connect` usa `authorize --host-account` para instalar la llave **del túnel** con permisos limitados.
@@ -51,7 +52,7 @@ Internet ──► Cloudflare ──► cloudflared (contenedor) ──► web:8
 - 2 GB de RAM y 5 GB de disco libres. Acceso administrativo a Debian con `sudo` o una consola de root.
 - **Docker Engine nativo** con el plugin Compose 2.24 o superior. No sirven Docker rootless, Docker Desktop ni Docker dentro de otra VM, porque la cuenta SSH debe alcanzar la IP del contenedor `172.30.248.19` desde el host.
 - Subredes Docker `172.30.248.0/28` y `172.30.248.16/28` libres (`docker network inspect` de las redes existentes).
-- Salida a internet HTTPS y TCP/UDP 7844 hacia Cloudflare. Sin puertos de entrada nuevos.
+- Salida a internet por HTTPS. Cloudflare Tunnel también requiere salida TCP/UDP `7844`. Para Caddy, consulta los [requisitos de HTTPS directo](#sin-cloudflare--https-directo-con-caddy).
 - **Una cuenta Linux para el dueño del PC** (por ejemplo `geocattle`), con:
   - acceso por SSH con su llave personal;
   - pertenencia al grupo `docker`;
@@ -153,6 +154,8 @@ sudo sshd -T -C user=geocattle,host=localhost,addr=127.0.0.1 \
 
 ### A2. Cloudflare
 
+Si elegiste [HTTPS directo con Caddy](#sin-cloudflare--https-directo-con-caddy), omite A2 y continúa en A3.
+
 Crea el túnel y su nombre público con HTTP `web:80` como origen. Deja solo el token, en una línea, en `~geocattle/.geocattle-tunnel-token` (propietario `geocattle`, permisos `600`). A4 lo incorporará a `.env.pilot` y retirará esa copia temporal. Con un gestor de secretos puedes provisionar el archivo directamente. Si copias el token desde el panel, este comando permite pegarlo sin eco en una consola privada.
 
 ```bash
@@ -179,6 +182,8 @@ BASH
 La suma debe indicar `OK` antes de extraer. La máscara `022` de este bloque permite que el usuario sin privilegios de la imagen lea el código y las migraciones. Lee `/srv/GeoCattle/AGENTS.md` para confirmar el alcance del despliegue.
 
 ### A4. Configuración y arranque
+
+Este bloque es para Cloudflare. Si elegiste Caddy, usa el [arranque con HTTPS directo](#sin-cloudflare--https-directo-con-caddy).
 
 Reemplaza `geocattle.ejemplo.cl` por el nombre público de A2, sin `https://`.
 
@@ -232,6 +237,33 @@ La web queda publicada pero **vacía y sin cuentas**: es lo esperado. Los datos 
 - la salida de `docker compose ps --all` y la respuesta de salud de A4.
 
 Aquí termina tu parte. El dueño conectará desde su PC con la cuenta SSH entregada.
+
+### Sin Cloudflare · HTTPS directo con Caddy
+
+Usa una IP pública estable. En una EC2 puedes asociar una Elastic IP. Elige un nombre DNS que resuelva a esa IP, por ejemplo `203-0-113-10.sslip.io` si la IP fuera `203.0.113.10`. Ese ejemplo usa una IP reservada para documentación. Sustitúyelo por tu nombre real y verifica la resolución con `getent ahostsv4 DOMINIO`.
+
+Permite tráfico público entrante TCP `80` y `443` en el grupo de seguridad de EC2 y en el cortafuegos del servidor. UDP `443` es opcional para HTTP/3. Deja libres esos puertos en el host y permite salida HTTPS para que Caddy obtenga y renueve el certificado de Let's Encrypt. Los volúmenes `caddy-data` y `caddy-config` conservan su estado.
+
+Completa A0, A1 y A3. Omite A2 y sustituye A4 por este bloque. Cambia el dominio de ejemplo antes de ejecutarlo.
+
+```sh
+sudo -iu geocattle bash -se <<'BASH'
+cd /srv/GeoCattle
+domain=203-0-113-10.sslip.io
+python3 scripts/docker_project.py prepare --environment production --env-file .env.pilot --profile caddy --domain "$domain"
+python3 scripts/mirror.py server-init --env-file .env.pilot --skip-secrets
+python3 scripts/docker_project.py start --environment production --env-file .env.pilot --profile caddy --profile mirror
+docker compose --env-file .env.pilot \
+  -f compose.yaml -f compose.cloudflare.yaml -f compose.mirror.yaml -f compose.caddy.yaml \
+  --profile caddy --profile mirror ps --all
+curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 15 \
+  "https://$domain/api/v1/health"
+BASH
+```
+
+`prepare` guarda `PUBLIC_EDGE=caddy` y `PUBLIC_DOMAIN` en el nuevo `.env.pilot`. Si el archivo ya existe, conserva sus valores. Puedes añadir `ACME_EMAIL` al archivo privado para registrar un correo en ACME. `mirror.py` usa `PUBLIC_EDGE` para sus operaciones, incluidos los reinicios de `pc-connect`. Los archivos anteriores sin esa clave usan Cloudflare.
+
+Comprueba que `database`, `api`, `web`, `caddy` y `espejo-ssh` estén *healthy*, que `worker` esté *Up* y que `migrate` termine con `Exited (0)`. La primera emisión puede tardar unos minutos. La verificación pública debe responder HTTP 200 con un certificado válido. Si falla, revisa la resolución DNS, los puertos de entrada y la salida de `python3 scripts/docker_project.py logs --environment production --env-file .env.pilot --profile caddy --profile mirror`. Completa A5 con los resultados.
 
 ## Parte B · Conexión con el PC (dueño del PC, con su acceso SSH)
 
@@ -299,6 +331,8 @@ python3 scripts/docker_project.py start --environment production --env-file .env
 ```
 
 Luego el dueño actualiza el PC (`Abrir-GeoCattle.cmd` migra), ejecuta `mirror.py pc-setup` en el PC y `python3 scripts/mirror.py refresh` en el servidor. Mientras los esquemas difieran, la suscripción reintenta sin aplicar cambios y no daña datos.
+
+Si el servidor usa Caddy, sustituye `--profile cloudflare` por `--profile caddy` en el comando de arranque de esta actualización.
 
 ### Respaldos
 

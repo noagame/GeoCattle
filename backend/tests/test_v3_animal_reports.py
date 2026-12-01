@@ -317,10 +317,11 @@ def test_owner_indicators_use_farm_time_and_show_coverage(v3, monkeypatch):
                       'Módulos de software habilitados': '1', 'Monitoreo IoT': '1'}
     for grain in ('day', 'week', 'month'):
         series = report('serie-alertas', {**params, 'grain': grain, 'alert_type': 'escape'})
-        assert series[0][0] == params['start'] and series[-1][1] == params['end']
+        # Del intervalo más reciente al más antiguo.
+        assert series[-1][0] == params['start'] and series[0][1] == params['end']
         assert sum(int(row[3]) for row in series) == 1
         assert sum(int(row[4]) for row in series) == 1
-    assert report('serie-alertas', params)[-1][3:] == ['0', '0', '1']
+    assert report('serie-alertas', params)[0][3:] == ['0', '0', '1']
     assert report('ranking-movimiento', params) == [['1', animal.diio, animal.name, '60.00', '6', '10', '1', '2', 'Suficiente']]
     assert report('ranking-salidas', params) == [['1', animal.diio, animal.name, '1', 'Potrero QA (v1)', '11', '1', '2', 'Suficiente']]
     insufficient = {**params, 'end': now.date().isoformat()}
@@ -331,5 +332,17 @@ def test_owner_indicators_use_farm_time_and_show_coverage(v3, monkeypatch):
         assert v3.client(role).get(f'{BASE}/totales').status_code == 403
         assert v3.client(role).get(f'{BASE}/ranking-salidas', params={'format': 'csv'}).status_code == 403
         assert v3.client(role).get(f'{BASE}/ranking-salidas', params={'format': 'xlsx'}).status_code == 403
-    other = v3.client('other_owner').get(f'{BASE}/ranking-movimiento', params=params).json()['items']
-    assert other[0][1] == v3.animals['other_owner'].diio and other[0][-1] == 'Insuficiente'
+    # Los rankings solo consideran bovinos con collar asignado en el período: el otro predio no tiene ninguno.
+    assert v3.client('other_owner').get(f'{BASE}/ranking-movimiento', params=params).json()['items'] == []
+
+
+def test_agenda_includes_upcoming_pending_schedules(v3):
+    owner = v3.client('owner')
+    upcoming = (utcnow() + timedelta(days=20)).isoformat()
+    result = owner.post(CHANGES, json=body(v3, 'health_schedule', {
+        'kind': 'checkup', 'description': 'Control futuro QA', 'due_at': upcoming}))
+    assert result.status_code == 201, result.text
+    # El período por defecto es el día actual; la atención pendiente posterior igual debe aparecer.
+    report = owner.get(f'{BASE}/agenda').json()
+    row = dict(zip(report['columns'], report['items'][0]))
+    assert report['total'] == 1 and row['Descripción'] == 'Control futuro QA' and row['Estado'] == 'Pendiente'

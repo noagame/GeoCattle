@@ -1,8 +1,9 @@
 import json
 import secrets
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from datetime import date, datetime, timedelta
+from threading import Lock
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
@@ -11,6 +12,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import aliased
@@ -37,6 +40,41 @@ app = FastAPI(
 )
 
 
+MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
+
+
+class RequestBodyLimit:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope['type'] != 'http':
+            await self.app(scope, receive, send)
+            return
+
+        detail = 'El cuerpo de la solicitud supera el límite de 2 MiB'
+        length = Headers(scope=scope).get('content-length')
+        if length is not None and int(length) > MAX_REQUEST_BODY_BYTES:
+            await JSONResponse({'detail': detail}, status_code=413)(scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message['type'] == 'http.request':
+                received += len(message.get('body', b''))
+                if received > MAX_REQUEST_BODY_BYTES:
+                    raise HTTPException(413, detail)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+app.add_middleware(RequestBodyLimit)
+
+
 @app.middleware('http')
 async def replica_write_policy(request, call_next):
     if blocks_write(request):
@@ -49,7 +87,8 @@ allowed_hosts = [host.strip() for host in settings().allowed_hosts.split(",") if
 if allowed_hosts:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts, www_redirect=False)
 api=APIRouter(prefix="/api/v1")
-login_attempts=defaultdict(deque)
+login_attempts: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+login_attempts_lock = Lock()
 dummy_hash=hash_password(secrets.token_urlsafe(32))
 
 @app.exception_handler(IntegrityError)
@@ -220,10 +259,21 @@ def login(body:LoginIn,request:Request,response:Response,db=Depends(get_db, scop
     if origin and origin not in {s.strip() for s in settings().allowed_origins.split(",")}:
         raise HTTPException(403,"Origen no autorizado")
     key=(request.client.host if request.client else "unknown",body.username.lower())
-    now=time.monotonic(); attempts=login_attempts[key]
-    while attempts and attempts[0]<now-300:attempts.popleft()
-    if len(attempts)>=10:raise HTTPException(429,"Demasiados intentos; espere cinco minutos")
-    attempts.append(now)
+    with login_attempts_lock:
+        now = time.monotonic()
+        cutoff = now - 300
+        while login_attempts:
+            oldest = next(iter(login_attempts))
+            if login_attempts[oldest][-1] >= cutoff:
+                break
+            del login_attempts[oldest]
+        attempts = login_attempts.setdefault(key, deque())
+        while attempts and attempts[0] < cutoff:
+            attempts.popleft()
+        if len(attempts) >= 10:
+            raise HTTPException(429, "Demasiados intentos; espere cinco minutos")
+        attempts.append(now)
+        login_attempts.move_to_end(key)
     user=db.scalar(select(User).where(User.username==body.username.lower()))
     valid=verify_password(user.password_hash if user else dummy_hash,body.password)
     if not valid or not user or not user.active:raise HTTPException(401,"Credenciales inválidas")
@@ -244,7 +294,9 @@ def login(body:LoginIn,request:Request,response:Response,db=Depends(get_db, scop
         if settings().mirror_mode == 'replica' and (not factor or user.mfa_enrollment_required):
             raise HTTPException(403, WRITE_DENIED)
         return create_challenge(db,user,'login' if factor else 'mfa_setup',setup=not bool(factor),factor_id=factor['id'] if factor else None)
-    attempts.clear()
+    with login_attempts_lock:
+        if login_attempts.get(key) is attempts:
+            del login_attempts[key]
     return issue_session(db,user,response)
 @api.get("/auth/me")
 def me(request:Request,user=Depends(current_user)):return {"user":user_json(user),"csrf_token":request.state.session.csrf_token}
@@ -416,9 +468,9 @@ def create_fence(body:GeofenceIn,user=Depends(owner),db=Depends(get_db, scope="f
     if not body.confirm_impact:raise HTTPException(422,"Debe confirmar el impacto en asignaciones vigentes")
     old=None
     if body.geofence_key:
-        old=db.scalar(select(Geofence).where(Geofence.geofence_key==body.geofence_key,Geofence.active).with_for_update())
-        if old is None:raise HTTPException(409,"Geocerca inexistente o sin versión activa")
-        accessible(db,Geofence,old.id,user)
+        old=db.scalar(select(Geofence).where(Geofence.geofence_key==body.geofence_key,
+            Geofence.farm_id==user.farm_id,Geofence.active).with_for_update())
+        if old is None:raise HTTPException(403,"Recurso no autorizado para este predio")
     elif body.expected_version:
         # Compatibility with old clients is safe only with an unambiguous fence.
         candidates=db.scalars(select(Geofence).where(Geofence.sector_id==ids[0],Geofence.farm_id==user.farm_id,Geofence.active).with_for_update()).all()

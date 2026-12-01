@@ -22,9 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_NAMES = {'config.h'}  # firmware/GeoCattle_Nube_T3/config.h
 # Lo que el servidor construye o ejecuta: compose*.yaml, backend/Dockerfile, infrastructure/*.Dockerfile.
 SERVER_FILES = {
-    '.dockerignore', '.env.example', 'compose.yaml', 'compose.cloudflare.yaml', 'compose.mirror.yaml',
+    '.dockerignore', '.env.example', 'compose.yaml', 'compose.cloudflare.yaml', 'compose.mirror.yaml', 'compose.caddy.yaml',
     'backend/Dockerfile', 'backend/pyproject.toml', 'backend/requirements.lock',
     'adapters/requirements.txt', 'infrastructure/nginx.conf', 'infrastructure/web.Dockerfile',
+    'infrastructure/Caddyfile.produccion',
     'scripts/configure.py', 'scripts/docker_project.py', 'scripts/mirror.py',
     'docs/DESPLIEGUE_SERVIDOR_ESPEJO.md',
 }

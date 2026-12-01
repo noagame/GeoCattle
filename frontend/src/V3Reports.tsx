@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { query, useData } from './api';
 import { ReportDownloads } from './ReportDownloads';
 import type { Animal, List } from './types';
-import { defaultDatePeriod, Empty, ErrorNotice, eventLabels, Loading, PageTitle, Panel, PanelTitle, PeriodFields, ScrollRegion } from './ui';
+import { dateInputValue, Empty, ErrorNotice, eventLabels, Loading, PageTitle, Panel, PanelTitle, PeriodFields, ScrollRegion, type DatePeriod } from './ui';
 
 const records = {
   inventario: 'Inventario actual',
@@ -28,6 +28,32 @@ type Report = { columns: string[]; items: string[][]; total: number; start: stri
 
 function hasDates(kind: ReportKind) { return kind !== 'inventario' && kind !== 'totales'; }
 
+// Los reportes se abren con los últimos 30 días: el día actual por sí solo suele no tener registros.
+function lastDays(days: number, timeZone = 'America/Santiago'): DatePeriod {
+  const end = dateInputValue(new Date(), timeZone);
+  const first = new Date(`${end}T00:00:00Z`);
+  first.setUTCDate(first.getUTCDate() - days + 1);
+  return { preset: String(days), start: first.toISOString().slice(0, 10), end };
+}
+
+const isoDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?$/;
+const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+const decimal = /^-?\d+\.\d+$/;
+
+// Vista previa legible; Excel y CSV conservan los valores completos y los identificadores.
+export function displayCell(value: string, timeZone: string) {
+  if (!value) return '—';
+  if (isoDateTime.test(value)) return new Intl.DateTimeFormat('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(new Date(value));
+  if (isoDate.test(value)) { const [year, month, day] = value.split('-'); return `${day}-${month}-${year}`; }
+  if (decimal.test(value)) return Number(value).toLocaleString('es-CL', { maximumFractionDigits: 2 });
+  return value;
+}
+
+export function visibleColumns(columns: string[], items: string[][]) {
+  return columns.map((column, index) => index).filter(index =>
+    !/(^|\s)ID$/.test(columns[index]) && (columns[index] === 'Puesto' || items.some(row => row[index] !== '' && row[index] != null)));
+}
+
 function reportPath({ kind, animal_id, start, end, grain, alert_type }: Filters, format = '') {
   return `/v3/animal-reports/${kind}${query({
     animal_id: kind in indicators ? '' : animal_id,
@@ -41,14 +67,20 @@ export function AnimalReportsPage({ initialAnimal, canSeeIndicators }: { initial
     kind: initialAnimal ? 'sanidad' : canSeeIndicators ? 'totales' : 'inventario',
     animal_id: initialAnimal, start: '', end: '', grain: 'day', alert_type: 'all',
   });
-  const [applied, setApplied] = useState(filters);
-  const [period, setPeriod] = useState(defaultDatePeriod);
+  const [applied, setApplied] = useState<Filters>(() => {
+    const { start, end } = lastDays(30);
+    return { ...filters, start, end };
+  });
+  const [period, setPeriod] = useState(() => lastDays(30));
   const [search, setSearch] = useState('');
   const chooseAnimal = !(filters.kind in indicators);
   const animals = useData<List<Animal>>(chooseAnimal ? `/animals${query({ limit: '100', q: search })}` : null);
   const result = useData<Report>(reportPath(applied));
   const data = result.data;
   const maxAlerts = applied.kind === 'serie-alertas' && data ? Math.max(1, ...data.items.map(row => Number(row[3]))) : 1;
+  const shown = data ? visibleColumns(data.columns, data.items) : [];
+  const hidden = data ? data.columns.length - shown.length : 0;
+  const zone = data?.timezone ?? 'America/Santiago';
 
   function generate(event: FormEvent) {
     event.preventDefault();
@@ -84,7 +116,7 @@ export function AnimalReportsPage({ initialAnimal, canSeeIndicators }: { initial
             </select>
           </label></>}
           {hasDates(filters.kind) && <PeriodFields value={period} onChange={setPeriod}
-            timeZone={data?.timezone ?? 'America/Santiago'} defaultLabel="Día actual del predio" />}
+            timeZone={zone} defaultLabel="Día actual del predio" />}
           {filters.kind === 'serie-alertas' && <>
             <label>Agrupar por<select value={filters.grain} onChange={event => setFilters({ ...filters, grain: event.target.value })}>
               <option value="day">Día</option><option value="week">Semana</option><option value="month">Mes</option>
@@ -101,25 +133,26 @@ export function AnimalReportsPage({ initialAnimal, canSeeIndicators }: { initial
     </Panel>
     <Panel>
       <PanelTitle title={reports[applied.kind]}
-        subtitle={data && data.start && data.end ? `${data.start} a ${data.end} · ${data.timezone}` : undefined}
+        subtitle={data && data.start && data.end ? `${displayCell(data.start, zone)} a ${displayCell(data.end, zone)} · ${data.timezone}` : undefined}
         action={<ReportDownloads key={reportPath(applied)} disabled={result.loading || !!result.error || !data?.total}
           path={format => reportPath({ ...applied, start: data?.start ?? '', end: data?.end ?? '' }, format)} />} />
       <ErrorNotice error={result.error} retry={result.reload} />
-      {applied.kind === 'ranking-movimiento' && <p className="form-intro">El porcentaje usa las muestras clasificadas como movimiento o reposo. Para obtener un puesto se requieren 10 muestras clasificadas y datos en al menos la mitad de los días transcurridos del período.</p>}
-      {applied.kind === 'ranking-salidas' && <p className="form-intro">Cada alerta de salida se cuenta una vez, al abrirse. Para obtener un puesto se requiere al menos una alerta y 10 posiciones válidas durante una asignación de pastoreo en al menos la mitad de los días transcurridos del período.</p>}
-      {applied.kind === 'serie-alertas' && <p className="form-intro">Las alertas se cuentan por fecha de apertura. Los días con lecturas asignadas indican cuánta observación hubo durante cada intervalo.</p>}
+      {applied.kind === 'ranking-movimiento' && <p className="form-intro">Solo incluye bovinos con collar asignado en el período. El porcentaje usa las muestras clasificadas como movimiento o reposo. Para obtener un puesto se requieren 10 muestras clasificadas y datos en al menos la mitad de los días con collar asignado.</p>}
+      {applied.kind === 'ranking-salidas' && <p className="form-intro">Solo incluye bovinos con collar asignado en el período. Cada alerta de salida se cuenta una vez, al abrirse. Para obtener un puesto se requiere al menos una alerta y 10 posiciones válidas durante una asignación de pastoreo en al menos la mitad de los días con collar asignado.</p>}
+      {applied.kind === 'serie-alertas' && <p className="form-intro">Del intervalo más reciente al más antiguo. Las alertas se cuentan por fecha de apertura. Los días con lecturas asignadas indican cuánta observación hubo durante cada intervalo.</p>}
+      {applied.kind === 'agenda' && <p className="form-intro">Incluye las atenciones del período y también las pendientes programadas después, primero la más próxima.</p>}
       {result.loading ? <Loading /> : data?.total ? <>
         <div className="list-toolbar">
-          <span className="list-count">{data.total} filas · Vista previa de {data.items.length}</span>
+          <span className="list-count">{data.total} {data.total === 1 ? 'fila' : 'filas'} · Vista previa de {data.items.length}{hidden ? ` · ${hidden} columnas internas o vacías solo en la descarga` : ''}</span>
         </div>
         <ScrollRegion label={`Vista previa · ${reports[applied.kind]}`}>
           <table>
-            <thead><tr>{data.columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+            <thead><tr>{shown.map(column => <th scope="col" key={data.columns[column]}>{data.columns[column]}</th>)}</tr></thead>
             <tbody>{data.items.map((row, index) => <tr key={index}>
-              {row.map((value, column) => <td key={data.columns[column]}>{
+              {shown.map(column => <td key={data.columns[column]}>{
                 applied.kind === 'serie-alertas' && column === 3 ? <>
-                    <meter min={0} max={maxAlerts} value={Number(value)} aria-label="Alertas del intervalo" />{' '}{value}
-                  </> : value || '—'
+                    <meter min={0} max={maxAlerts} value={Number(row[column])} aria-label="Alertas del intervalo" />{' '}{row[column]}
+                  </> : displayCell(row[column], zone)
               }</td>)}
             </tr>)}</tbody>
           </table>

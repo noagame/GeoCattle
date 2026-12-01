@@ -128,7 +128,7 @@ class MirrorScriptTest(unittest.TestCase):
         self.assertFalse(mirror.PUBKEY.fullmatch('ssh-rsa AAAA geocattle'))
         self.assertFalse(mirror.PUBKEY.fullmatch(KEY + '\ncommand="sh" ' + KEY))
 
-    def test_mirror_profile_requires_cloudflare_and_adds_compose_file(self):
+    def test_mirror_profile_requires_a_public_proxy_and_adds_compose_file(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             docker_project.main(['start', '--environment', 'production', '--profile', 'mirror'])
         args = type('Args', (), {'environment': 'production', 'profile': ['cloudflare', 'mirror']})()
@@ -138,6 +138,25 @@ class MirrorScriptTest(unittest.TestCase):
         self.assertEqual(command.count('--profile'), 2)
         with self.assertRaises(docker_project.ProjectError):
             docker_project.validate_mirror({'MIRROR_SYNC_KEY': 'corta'})
+
+    def test_server_compose_uses_configured_proxy_or_defaults_to_cloudflare(self):
+        for edge in (None, 'caddy'):
+            with self.subTest(edge=edge), tempfile.TemporaryDirectory() as folder, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                path = Path(folder) / '.env.pilot'
+                overrides = docker_project.production_overrides('geocattle.example.invalid', edge) if edge else None
+                mirror.docker_project.write_configuration('production', path, overrides)
+                args = SimpleNamespace(env_file=path, compose_file=None, skip_secrets=True)
+                command, env, values = mirror.compose(args)
+                selected = edge or 'cloudflare'
+                self.assertEqual(command[-4:], ['--profile', selected, '--profile', 'mirror'])
+                self.assertEqual(env['COMPOSE_PROFILES'], selected)
+                self.assertEqual(any(Path(argument).name == 'compose.caddy.yaml' for argument in command), edge == 'caddy')
+                if not edge:
+                    self.assertNotIn('PUBLIC_EDGE', values)
+                with mock.patch.object(mirror, 'RUNTIME', Path(folder)):
+                    self.assertEqual(mirror.server_init(args), 0)
+                self.assertIn(f'--profile {selected} --profile mirror', output.getvalue())
 
     def test_native_restart_only_for_the_native_configuration(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(mirror.subprocess, 'run') as run:
@@ -229,16 +248,35 @@ class MirrorScriptTest(unittest.TestCase):
             path = runtime / 'campo.env'
             hosts = runtime / 'known_hosts.ensayo'
             args = SimpleNamespace(no_task=False, env_file=path, known_hosts=hosts)
-            with mock.patch.object(mirror, 'os', SimpleNamespace(name='nt')), \
+            fake_os = SimpleNamespace(name='nt', environ={'USERDOMAIN': 'CAMPO-PC', 'USERNAME': 'dueno'})
+            with mock.patch.object(mirror, 'os', fake_os), \
                     mock.patch.object(mirror, 'RUNTIME', runtime), \
                     mock.patch.object(mirror.subprocess, 'run') as run:
                 mirror.start_pc_tunnel(args)
             create, start = (call.args[0] for call in run.call_args_list)
-            self.assertEqual(create[:5], ['schtasks', '/Create', '/F', '/TN', mirror.TASK_NAME])
+            self.assertEqual(create, ['schtasks', '/Create', '/F', '/TN', mirror.TASK_NAME,
+                                      '/XML', str(runtime / 'tarea.xml')])
             self.assertEqual(start, ['schtasks', '/Run', '/TN', mirror.TASK_NAME])
-            script = (runtime / 'tunel.cmd').read_text(encoding='utf-8')
-            self.assertIn(f'"--env-file" "{path}"', script)
-            self.assertIn(f'"--known-hosts" "{hosts}"', script)
+            # Disparador de la cuenta actual: registrable sin administrador y sin cortes por batería.
+            definition = (runtime / 'tarea.xml').read_text(encoding='utf-16')
+            self.assertIn('<LogonTrigger><Enabled>true</Enabled><UserId>CAMPO-PC\\dueno</UserId>', definition)
+            self.assertIn('<RunLevel>LeastPrivilege</RunLevel>', definition)
+            self.assertIn('<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>', definition)
+            self.assertIn('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>', definition)
+            # pythonw directo, sin .cmd: la tarea no abre una consola que reaparezca al cerrarla.
+            self.assertIn('pythonw.exe</Command>', definition)
+            self.assertNotIn('.cmd', definition)
+            self.assertIn(f'--env-file {mirror.subprocess.list2cmdline([str(path)])}', definition)
+            self.assertIn(f'--known-hosts {mirror.subprocess.list2cmdline([str(hosts)])}', definition)
+            self.assertIn(f'--log {mirror.subprocess.list2cmdline([str(runtime / "tunel.log")])}', definition)
+            self.assertIn(f'<WorkingDirectory>{mirror.ROOT}</WorkingDirectory>', definition)
+
+    def test_tunnel_ssh_runs_without_console_window(self):
+        fake_os = SimpleNamespace(name='nt')
+        with mock.patch.object(mirror, 'os', fake_os), contextlib.redirect_stdout(io.StringIO()):
+            options = mirror.quiet_options()
+        self.assertEqual(options['creationflags'], 0x08000000)
+        self.assertIs(options['stdin'], mirror.subprocess.DEVNULL)
 
     def test_remote_repeat_preserves_subscription_mfa_and_tunnel_config(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
@@ -274,7 +312,7 @@ class MirrorScriptTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             runtime = Path(folder)
             path = runtime / '.env.pilot'
-            path.write_text(f'MIRROR_SYNC_KEY={SYNC_KEY}\n', encoding='utf-8')
+            path.write_text(f'MIRROR_SYNC_KEY={SYNC_KEY}\nPUBLIC_EDGE=caddy\n', encoding='utf-8')
             args = SimpleNamespace(env_file=path, skip_secrets=False, managed=True)
             payload = {'mfa_key': MFA_KEY, 'pubkey': KEY}
             with mock.patch.object(mirror, 'RUNTIME', runtime), mock.patch.object(mirror, 'authorize'), \
@@ -286,6 +324,9 @@ class MirrorScriptTest(unittest.TestCase):
                 mirror.configure_server(args, mirror.read_env(path), payload)
                 self.assertFalse(mirror.mfa_restart_pending().exists())
                 self.assertEqual(start.call_count, 2)
+                for call in start.call_args_list:
+                    self.assertEqual(call.args[0], ['start', '--environment', 'production', '--env-file', str(path),
+                                                    '--profile', 'caddy', '--profile', 'mirror'])
 
     def test_remote_applies_a_changed_mfa_key_once(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as output:

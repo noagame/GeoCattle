@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import configure, docker_project, empaquetar_despliegue
@@ -18,27 +19,42 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DeploymentSecurityTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('docker'), 'Requires the Docker Compose CLI')
-    def test_production_mirror_compose_has_no_ports_and_propagates_remote_write_switches(self):
+    def test_production_mirror_compose_limits_public_ports_and_propagates_remote_write_switches(self):
+        for edge in ('cloudflare', 'caddy'):
+            with self.subTest(edge=edge):
+                self.check_mirror_compose(edge)
+
+    def check_mirror_compose(self, edge):
+        domain = 'geocattle.example.invalid'
         with tempfile.TemporaryDirectory() as folder:
             config = Path(folder) / 'qa.env'
             configure.write_configuration('production', config, {
-                **docker_project.production_overrides('geocattle.example.invalid'),
+                **docker_project.production_overrides(domain, edge),
                 'COMPOSE_PROJECT_NAME': 'geocattle-security-config-qa',
                 'MIRROR_SYNC_KEY': 'fictitious-qa-mirror-key-for-compose',
                 'MIRROR_REMOTE_ADMIN': 'false',
                 'MIRROR_REMOTE_CHANGES': 'false',
             })
             env = docker_project.command_environment(docker_project.read_config(config, 'production'))
-            result = subprocess.run([
-                'docker', 'compose', '--env-file', str(config),
-                '-f', 'compose.yaml', '-f', 'compose.cloudflare.yaml', '-f', 'compose.mirror.yaml',
-                '--profile', 'cloudflare', '--profile', 'mirror', 'config', '--format', 'json',
-            ], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+            args = SimpleNamespace(environment='production', profile=[edge, 'mirror'])
+            command = docker_project.compose_command(args, config)
+            result = subprocess.run(command + ['config', '--format', 'json'], cwd=ROOT, env=env,
+                                    capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         services = json.loads(result.stdout)['services']
-        self.assertEqual(set(services), {'api', 'cloudflared', 'database', 'espejo-ssh', 'migrate', 'web', 'worker'})
-        for service in services.values():
-            self.assertFalse(service.get('ports'))
+        proxy = 'caddy' if edge == 'caddy' else 'cloudflared'
+        self.assertEqual(set(services), {'api', proxy, 'database', 'espejo-ssh', 'migrate', 'web', 'worker'})
+        self.assertEqual(services[proxy]['networks']['tunnel-web']['ipv4_address'], '172.30.248.18')
+        for name, service in services.items():
+            if name != 'caddy':
+                self.assertFalse(service.get('ports'))
+        if edge == 'caddy':
+            caddy = services['caddy']
+            self.assertEqual(caddy['environment']['PUBLIC_DOMAIN'], domain)
+            self.assertEqual({(port['published'], port['target'], port['protocol']) for port in caddy['ports']},
+                             {('80', 80, 'tcp'), ('443', 443, 'tcp'), ('443', 443, 'udp')})
+            self.assertEqual({mount['target'] for mount in caddy['volumes'] if mount['type'] == 'volume'},
+                             {'/data', '/config'})
         for service in ('api', 'migrate', 'worker'):
             with self.subTest(service=service):
                 config = services[service]['environment']
@@ -90,7 +106,8 @@ class DeploymentSecurityTests(unittest.TestCase):
     def test_server_package_keeps_only_what_the_server_uses(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
-            names = ('Abrir-GeoCattle.cmd', 'README.md', 'AGENTS.md', 'compose.yaml', 'backend/geocattle/main.py',
+            names = ('Abrir-GeoCattle.cmd', 'README.md', 'AGENTS.md', 'compose.yaml', 'compose.caddy.yaml',
+                     'infrastructure/Caddyfile.produccion', 'infrastructure/Caddyfile', 'backend/geocattle/main.py',
                      'backend/tests/test_rules.py', 'backend/AGENTS.md', 'database/migrations/001_schema.sql',
                      'docs/OPERACION.md', 'docs/DESPLIEGUE_SERVIDOR_ESPEJO.md', 'firmware/sketch.ino',
                      'frontend/src/App.tsx', 'frontend/tests/mirror.test.mjs', 'qa/test_x.py',
@@ -104,8 +121,9 @@ class DeploymentSecurityTests(unittest.TestCase):
                 package, _, _ = empaquetar_despliegue.build(root / 'output')
             with tarfile.open(package) as archive:
                 self.assertEqual(sorted(archive.getnames()), [
-                    'AGENTS.md', 'backend/geocattle/main.py', 'compose.yaml', 'database/migrations/001_schema.sql',
-                    'docs/DESPLIEGUE_SERVIDOR_ESPEJO.md', 'frontend/src/App.tsx', 'scripts/mirror.py'])
+                    'AGENTS.md', 'backend/geocattle/main.py', 'compose.caddy.yaml', 'compose.yaml',
+                    'database/migrations/001_schema.sql', 'docs/DESPLIEGUE_SERVIDOR_ESPEJO.md',
+                    'frontend/src/App.tsx', 'infrastructure/Caddyfile.produccion', 'scripts/mirror.py'])
                 agents = archive.extractfile('AGENTS.md').read().decode('utf-8')
             self.assertIn('Parte A', agents)
             self.assertNotEqual(agents, 'fixture')
@@ -150,8 +168,16 @@ class DeploymentSecurityTests(unittest.TestCase):
 set -eu
 cp /qa/nginx.conf /etc/nginx/conf.d/default.conf
 nginx -t
-# Represent the connector on a separate loopback address in this isolated container.
-sed -i 's/172\.30\.248\.18/127.0.0.2/g' /etc/nginx/conf.d/default.conf
+# Represent the connector and API on separate loopback listeners.
+sed -i -e 's/172\.30\.248\.18/127.0.0.2/g' \
+    -e 's/server api:8000 resolve;/server 127.0.0.1:8081;/' /etc/nginx/conf.d/default.conf
+cat > /etc/nginx/conf.d/qa-api.conf <<'CONF'
+server {
+    listen 127.0.0.1:8081;
+    add_header X-Content-Type-Options nosniff;
+    return 204;
+}
+CONF
 nginx
 curl -fsSI -H 'X-Forwarded-Proto: https' http://127.0.0.1/ > /tmp/http-headers
 curl -sSI --interface 127.0.0.2 -H 'X-Forwarded-Proto: https' \
@@ -164,6 +190,10 @@ if grep -qi '^Server: nginx/' /tmp/https-headers; then exit 1; fi
 grep -qi '^Content-Security-Policy: .*frame-ancestors' /tmp/https-headers
 grep -qi '^X-Frame-Options: DENY' /tmp/https-headers
 grep -qi '^X-Content-Type-Options: nosniff' /tmp/https-headers
+curl -fsSI http://127.0.0.1/api/v1/health > /tmp/api-headers
+grep -qi '^HTTP/1.1 204' /tmp/api-headers
+test "$(grep -ic '^X-Content-Type-Options:' /tmp/api-headers)" = 1
+grep -qi '^X-Content-Type-Options: nosniff' /tmp/api-headers
 dd if=/dev/zero of=/tmp/oversize bs=1048576 count=3 2>/dev/null
 test "$(curl -s -o /dev/null -w '%{http_code}' --data-binary @/tmp/oversize \
     http://127.0.0.1/api/v1/ingest/receiver-batch)" = 413

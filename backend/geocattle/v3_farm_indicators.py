@@ -42,7 +42,17 @@ RANKED_ANIMALS = """
     )
 """
 
-PERIOD_DAYS = "greatest(0,least(:end_day,timezone(:zone,:as_of)::date)-:start_day+1)"
+# Días locales del período en que el bovino tuvo un collar asignado: la cobertura se mide contra ese seguimiento.
+MONITORED_DAYS = """
+    SELECT x.animal_id,count(DISTINCT d::date)::int AS monitored_days
+    FROM assignments x
+    CROSS JOIN LATERAL generate_series(
+        timezone(:zone,greatest(x.valid_from,:start_at))::date::timestamp,
+        timezone(:zone,least(coalesce(x.valid_to,:as_of),:end_at,:as_of)-interval '1 microsecond')::date::timestamp,
+        interval '1 day') d
+    WHERE x.farm_id=:farm AND x.valid_from<least(:end_at,:as_of) AND (x.valid_to IS NULL OR x.valid_to>:start_at)
+    GROUP BY x.animal_id
+"""
 
 
 INDICATORS = {
@@ -83,29 +93,30 @@ INDICATORS = {
              FROM ({ASSIGNED_SAMPLES}) s GROUP BY 1
            )
            SELECT b.first_day,b.last_day,:alert_label,coalesce(a.total,0),coalesce(o.days,0),b.last_day-b.first_day+1
-           FROM buckets b LEFT JOIN alerts a USING (bucket) LEFT JOIN observed o USING (bucket)""", 'first_day'),
+           FROM buckets b LEFT JOIN alerts a USING (bucket) LEFT JOIN observed o USING (bucket)""", 'first_day DESC'),
     'ranking-movimiento': Report(
         ('Puesto', 'DIIO', 'Bovino', 'Movimiento (%)', 'Muestras en movimiento', 'Muestras clasificadas',
-         'Días con clasificación', 'Días de referencia', 'Cobertura'),
+         'Días con clasificación', 'Días con collar asignado', 'Cobertura'),
         f"""WITH samples AS (
              SELECT animal_id,count(*) FILTER (WHERE movement='moving') AS moving,count(*) AS classified,
                     count(DISTINCT day) AS days
              FROM ({ASSIGNED_SAMPLES}) t WHERE movement IN ('moving','rest') GROUP BY animal_id
            ), scores AS (
              SELECT a.diio,a.name,coalesce(s.moving,0) AS moving,coalesce(s.classified,0) AS classified,
-                    coalesce(s.days,0) AS days,{PERIOD_DAYS} AS period_days,
+                    coalesce(s.days,0) AS days,m.monitored_days AS period_days,
                     100.0*s.moving/nullif(s.classified,0) AS percent
-             FROM ({RANKED_ANIMALS}) a LEFT JOIN samples s ON s.animal_id=a.id
+             FROM ({RANKED_ANIMALS}) a JOIN ({MONITORED_DAYS}) m ON m.animal_id=a.id
+             LEFT JOIN samples s ON s.animal_id=a.id
            ), eligibility AS (
              SELECT *,classified>=:minimum AND days*2>=period_days AS eligible FROM scores
            )
            SELECT CASE WHEN eligible THEN rank() OVER (ORDER BY eligible DESC,percent DESC NULLS LAST) END AS rank,
-                  diio,name,round(percent,2),moving,classified,days,period_days,
-                  CASE WHEN eligible THEN 'Suficiente' ELSE 'Insuficiente' END
-           FROM eligibility""", 'rank NULLS LAST,diio'),
+                  diio,name,round(percent,2) AS percent,moving,classified,days,period_days,
+                  CASE WHEN eligible THEN 'Suficiente' WHEN classified=0 THEN 'Sin lecturas' ELSE 'Insuficiente' END
+           FROM eligibility""", 'rank NULLS LAST,percent DESC NULLS LAST,diio'),
     'ranking-salidas': Report(
         ('Puesto', 'DIIO', 'Bovino', 'Alertas de salida', 'Geocercas de las alertas', 'Posiciones válidas en seguimiento',
-         'Días con posición en seguimiento', 'Días de referencia', 'Cobertura'),
+         'Días con posición en seguimiento', 'Días con collar asignado', 'Cobertura'),
         f"""WITH samples AS (
              SELECT t.animal_id,count(*) AS fixes,count(DISTINCT t.day) AS days FROM ({ASSIGNED_SAMPLES}) t
              WHERE t.gnss_valid AND EXISTS (
@@ -123,13 +134,14 @@ INDICATORS = {
              FROM escape_events GROUP BY animal_id
            ), scores AS (
              SELECT a.diio,a.name,coalesce(e.escapes,0) AS escapes,e.fences,coalesce(s.fixes,0) AS fixes,
-                    coalesce(s.days,0) AS days,{PERIOD_DAYS} AS period_days
-             FROM ({RANKED_ANIMALS}) a LEFT JOIN samples s ON s.animal_id=a.id LEFT JOIN escapes e ON e.animal_id=a.id
+                    coalesce(s.days,0) AS days,m.monitored_days AS period_days
+             FROM ({RANKED_ANIMALS}) a JOIN ({MONITORED_DAYS}) m ON m.animal_id=a.id
+             LEFT JOIN samples s ON s.animal_id=a.id LEFT JOIN escapes e ON e.animal_id=a.id
            ), eligibility AS (
              SELECT *,fixes>=:minimum AND days*2>=period_days AS eligible FROM scores
            )
            SELECT CASE WHEN eligible AND escapes>0 THEN rank() OVER (ORDER BY eligible DESC,escapes DESC) END AS rank,
                   diio,name,escapes,fences,fixes,days,period_days,
-                  CASE WHEN eligible THEN 'Suficiente' ELSE 'Insuficiente' END
+                  CASE WHEN eligible THEN 'Suficiente' WHEN fixes=0 THEN 'Sin posiciones' ELSE 'Insuficiente' END
            FROM eligibility""", 'rank NULLS LAST,escapes DESC,diio'),
 }

@@ -6,6 +6,7 @@ BASE_URL=http://127.0.0.1:8000 backend/.venv/bin/python qa/test_mqtt_ingestion.p
 No requiere un ingestor Docker: inicia uno local con tópicos/cola exclusivos QA.
 """
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import logging
 import os
@@ -57,13 +58,13 @@ def main():
     hardware = "mqtt-qa-" + run_id
     checks, receipts = [], Queue()
     runner = worker = publisher = anonymous = None
-    animal = device = None
+    animal = device = assignment = None
     error = None
 
-    def check(name, success):
+    def check(name, success, *, stop_on_failure=True):
         checks.append({"check": name, "passed": bool(success)})
         print(("PASS " if success else "FAIL ") + name, flush=True)
-        if not success:
+        if not success and stop_on_failure:
             raise RuntimeError(name)
 
     def request(method, path, body=None, expected=200):
@@ -71,6 +72,14 @@ def main():
         if status != expected:
             raise RuntimeError(f"HTTP {status} en {method} {path}")
         return result
+
+    def cleanup(name, method, path, body=None, expected=200):
+        try:
+            request(method, path, body, expected=expected)
+        except (HTTPException, OSError, RuntimeError):
+            check(name, False, stop_on_failure=False)
+        else:
+            check(name, True)
 
     def wait_until(predicate, timeout=10):
         deadline = time.monotonic() + timeout
@@ -138,7 +147,7 @@ def main():
         animal = request("POST", "/animals", {"diio": "MQTTQA" + run_id, "name": "MQTT QA " + run_id, "orientation": "meat"}, 201)
         device = request("POST", "/devices", {"hardware_id": hardware, "name": "MQTT QA " + run_id,
                          "transport": "academic", "interval_seconds": 300}, 201)
-        request("POST", "/assignments", {"animal_id": animal["id"], "device_id": device["id"]}, 201)
+        assignment = request("POST", "/assignments", {"animal_id": animal["id"], "device_id": device["id"]}, 201)
         captured = datetime.now(timezone.utc)
 
         ready = threading.Event()
@@ -230,11 +239,13 @@ def main():
         if anonymous:
             anonymous.disconnect()
             anonymous.loop_stop()
+        if assignment:
+            cleanup("Asociación QA cerrada", "POST", f"/assignments/{assignment['id']}/close")
         if device:
-            api.call("PATCH", "/devices/" + device["id"], {"enabled": False})
+            cleanup("Collar QA retirado", "PATCH", "/devices/" + device["id"], {"enabled": False})
         if animal:
-            api.call("PATCH", "/animals/" + animal["id"], {"enabled": False})
-        api.call("POST", "/auth/logout")
+            cleanup("Bovino QA deshabilitado", "PATCH", "/animals/" + animal["id"], {"enabled": False})
+        cleanup("Sesión QA cerrada", "POST", "/auth/logout", expected=204)
         result = {"run_id": run_id, "at": datetime.now(timezone.utc).isoformat(), "environment": "simulation",
                   "broker": "127.0.0.1:" + str(cfg.mqtt_port), "application_backend": "PostgreSQL/PostGIS",
                   "transport_spool": "SQLite WAL/FULL", "checks": checks,

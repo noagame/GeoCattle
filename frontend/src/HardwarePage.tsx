@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Activity, Battery, Radio, RefreshCw, Satellite, Thermometer } from 'lucide-react';
 import { useData, date, age, query } from './api';
 import { Badge, dateInputValue, Empty, ErrorNotice, Loading, Modal, Panel, PanelTitle, PageTitle, ScrollRegion, SectionTabs } from './ui';
@@ -9,7 +9,14 @@ import { ReportDownloads } from './ReportDownloads';
 
 type Sample = Telemetry & { hardware_id: string; animal_name: string | null };
 type Samples = { items: Sample[]; total: number; timezone: string; devices: { hardware_id: string; name: string }[] };
-type Snapshot = { hardware_id: string; name: string; enabled: boolean; latest: Sample | null; last_position: Sample | null; age_seconds: number | null; position_age_seconds: number | null; freshness_seconds: number; communication_status: 'unknown' | 'recent' | 'stale' };
+type CollarGroup = 'green' | 'yellow' | 'red';
+type Snapshot = {
+  hardware_id: string; name: string; enabled: boolean; latest: Sample | null; last_position: Sample | null;
+  age_seconds: number | null; position_age_seconds: number | null; freshness_seconds: number;
+  communication_status: 'unknown' | 'recent' | 'stale';
+  assigned_animal: { id: string; name: string; diio: string } | null;
+  active_alerts: number; group: CollarGroup;
+};
 type Overview = { items: Snapshot[]; server_time: string };
 type Daily = { items: { day: string; hardware_id: string; samples: number; positions: number; temperatures: number; moving_samples: number; rest_samples: number; temperature_min: number | null; temperature_max: number | null; first_at: string; last_at: string }[] };
 type Receiver = {
@@ -17,6 +24,99 @@ type Receiver = {
   delivered?: number; last_capture?: string; updated_at?: string; receiver_mode?: 'direct' | 'gateways'; bus_version?: number;
   wifi_ssid?: string; wifi_rssi_dbm?: number; firmware?: string; buffer_capacity?: number; dropped?: number;
 };
+
+const collarGroupOrder: CollarGroup[] = ['yellow', 'red', 'green'];
+const collarGroupLabels = {
+  yellow: { label: 'Con alertas', status: 'warning' },
+  red: { label: 'Sin asignar o sin datos', status: 'critical' },
+  green: { label: 'Recibiendo', status: 'normal' },
+} as const;
+const COLLAR_PREVIEW_LIMIT = 5;
+
+function assignedAnimalLabel(animal: Snapshot['assigned_animal']) {
+  return animal ? [animal.name, `DIIO ${animal.diio}`].filter(Boolean).join(' · ') : 'Sin bovino';
+}
+
+function temperature(sample: Sample | null) {
+  const value = sample?.surface_temperature_c;
+  return value == null ? 'Sin lectura' : `${number(value, 2)} °C`;
+}
+
+function CollarReceptionList({ devices, onView }: { devices: Snapshot[]; onView: (id: string) => void }) {
+  const [filter, setFilter] = useState<CollarGroup | 'all'>('all');
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const groups = collarGroupOrder.map(group => ({ group, ...collarGroupLabels[group], items: devices.filter(d => d.group === group) }));
+  const filtered = groups.flatMap(({ group, label, status, items }) =>
+    filter === 'all' || filter === group ? items.map(device => ({ device, label, status })) : []);
+  const visible = expanded ? filtered : filtered.slice(0, COLLAR_PREVIEW_LIMIT);
+
+  function selectFilter(group: typeof filter) {
+    setFilter(group);
+    setExpanded(false);
+  }
+
+  return <Panel className="hardware-collar-list">
+    <PanelTitle title="Collares" />
+    <div className="hardware-collar-list-body">
+      <div className="hardware-collar-filters" role="group" aria-label="Filtrar collares por estado">
+        <button type="button" aria-pressed={filter === 'all'} aria-controls={listId} onClick={() => selectFilter('all')}>Todos <strong>{devices.length}</strong></button>
+        {groups.map(({ group, label, items }) => <button key={group} type="button" data-group={group}
+          aria-pressed={filter === group} aria-controls={listId} onClick={() => selectFilter(group)}>
+          {label} <strong>{items.length}</strong>
+        </button>)}
+      </div>
+      <p className="hardware-collar-legend">Rojo si falta una asignación o una lectura reciente, o si está activa la alerta «Sin comunicación». Para los demás, amarillo con alertas activas y verde sin alertas.</p>
+      <div id={listId}>
+        {visible.length ? <ul className="hardware-collar-rows" role="list">
+          {visible.map(({ device: d, label, status }) => <li key={d.hardware_id} className="hardware-collar-row" data-group={d.group}>
+            <div className="hardware-collar-identity">
+              <div><strong>{d.hardware_id}</strong> <span>{d.name}{!d.enabled && ' · deshabilitado'}</span></div>
+              <span>{assignedAnimalLabel(d.assigned_animal)}</span>
+            </div>
+            <div className="hardware-collar-status">
+              <Badge status={status}>{label}</Badge>
+              {d.latest && d.age_seconds != null
+                ? <time dateTime={d.latest.observed_at} title={date(d.latest.observed_at)}>{age(d.age_seconds)}</time>
+                : <span>Sin lecturas</span>}
+            </div>
+            <dl className="hardware-collar-readings">
+              <div><dt>Alertas activas</dt><dd>{d.active_alerts}</dd></div>
+              <div><dt>Temperatura</dt><dd>{temperature(d.latest)}</dd></div>
+              <div><dt>Batería</dt><dd>{d.latest ? battery(d.latest) : 'Sin lectura'}</dd></div>
+            </dl>
+            <button type="button" className="button secondary small hardware-collar-action"
+              aria-label={`Ver detalle del collar ${d.hardware_id}`} onClick={() => onView(d.hardware_id)}>Ver detalle</button>
+          </li>)}
+        </ul> : <Empty title={devices.length ? 'Sin collares en este grupo' : 'Sin collares para mostrar'} compact />}
+      </div>
+      {filtered.length > COLLAR_PREVIEW_LIMIT && <button type="button" className="text-button hardware-collar-expand"
+        aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(!expanded)}>
+        {expanded ? 'Mostrar menos' : `Ver todos (${filtered.length})`}
+      </button>}
+    </div>
+  </Panel>;
+}
+
+function CollarReceptionDetail({ device: d, onSample, onBack }: { device: Snapshot; onSample: (sample: Sample) => void; onBack: () => void }) {
+  const s = d.latest, q = s ? quality(s) : null;
+  const { label, status } = collarGroupLabels[d.group];
+  return <Panel className="hardware-collar-detail">
+    <button type="button" className="text-button hardware-collar-back" onClick={onBack}>← Todos los collares</button>
+    <PanelTitle title={d.hardware_id} subtitle={`${d.name}${!d.enabled ? ' · deshabilitado' : ''}`} action={<div className="hardware-collar-detail-status" data-group={d.group}><Badge status={status}>{label}</Badge></div>} />
+    <div className="hardware-collar-meta"><span>Asignación vigente · {assignedAnimalLabel(d.assigned_animal)}</span><span>Alertas activas · {d.active_alerts}</span></div>
+    {s ? <>
+      <div className="hardware-collar-meta"><span>Bovino en la lectura · {s.animal_name ?? 'Sin bovino'}</span><span>{date(s.observed_at)} · {age(d.age_seconds)} · {d.communication_status === 'recent' ? 'Datos recientes' : 'Datos antiguos'}</span></div>
+      <div className="hardware-metrics">
+        <div><Thermometer size={19} /><span>Temperatura<strong>{temperature(s)}</strong></span></div>
+        <div><Activity size={19} /><span>Movimiento<strong>{movement(s)}</strong><small>RMS {number(s.activity_index)} g</small></span></div>
+        <div><Battery size={19} /><span>Batería<strong>{battery(s)}</strong><small>{q?.usb_present === true ? 'USB conectado' : q?.usb_present === false ? 'USB desconectado' : 'USB sin informar'}{q?.battery_charging === true ? ' · cargando' : ''}</small></span></div>
+        <div><Satellite size={19} /><span>GPS<strong>{s.gnss_valid ? 'Posición válida' : 'Sin posición válida'}</strong><small>{q?.gps_satellites ?? '—'} satélites usados · HDOP {number(q?.gps_hdop, 2)}</small></span></div>
+      </div>
+      <div className="hardware-collar-meta"><span>#{s.seq} · {reason(s)}</span><button className="text-button" onClick={() => onSample(s)}>Ver todos los datos →</button></div>
+    </> : <Empty title="Esperando primera lectura" compact />}
+  </Panel>;
+}
 
 function today() {
   return dateInputValue(new Date(), 'America/Santiago');
@@ -52,6 +152,7 @@ function exportPage(rows: Sample[], day: string) {
 }
 export function HardwarePage({ farmId }: { farmId: string }) {
   const [day, setDay] = useState(today); const [collar, setCollar] = useState('');
+  const collarSelect = useRef<HTMLSelectElement>(null);
   const [section, setSection] = useState<'summary' | 'history' | 'daily'>('summary');
   const [offset, setOffset] = useState(0); const [selected, setSelected] = useState<Sample | null>(null);
   const samples = useData<Samples>(`/hardware/telemetry?day=${day}&hardware_id=${encodeURIComponent(collar)}&offset=${offset}`, 5000, farmId);
@@ -61,7 +162,9 @@ export function HardwarePage({ farmId }: { farmId: string }) {
   const cloudReceiver = Boolean(receiver.data?.firmware);
   const receiverMode = receiver.data?.receiver_mode === 'gateways' ? 'Por gateways' : receiver.data?.receiver_mode === 'direct' ? 'Directo' : 'Sin informar';
   const rows = samples.data?.items ?? [];
-  const devices = overview.data?.items.filter(d => !collar || d.hardware_id === collar) ?? [];
+  const allDevices = overview.data?.items ?? [];
+  const currentCollar = allDevices.find(d => d.hardware_id === collar);
+  const devices = collar ? allDevices.filter(d => d.hardware_id === collar) : allDevices;
   const positions: CollarLocation[] = devices.flatMap(d => {
     const p = d.last_position;
     return p && p.gnss_valid && p.latitude != null && p.longitude != null ? [{ hardware_id: d.hardware_id, latitude: p.latitude, longitude: p.longitude, observed_at: p.observed_at, stale: (d.position_age_seconds ?? Infinity) > d.freshness_seconds }] : [];
@@ -69,6 +172,10 @@ export function HardwarePage({ farmId }: { farmId: string }) {
   const history = collar ? [...rows].reverse() : [];
   function refresh() { samples.reload(); daily.reload(); overview.reload(); receiver.reload(); }
   function choose(id: string) { setCollar(id); setOffset(0); }
+  function viewCollar(id: string) {
+    choose(id);
+    collarSelect.current?.focus();
+  }
   // Al abrir (por ejemplo tras reiniciar el PC) hoy puede no tener lecturas: se muestra el último día con datos.
   const [dayChosen, setDayChosen] = useState(false);
   const latestDay = daily.data?.items[0]?.day;
@@ -83,7 +190,7 @@ export function HardwarePage({ farmId }: { farmId: string }) {
   return <>
     <PageTitle title="Recepción de collares" description="Sensores, posición y batería recibidos por LoRa. Actualización cada cinco segundos." actions={<button className="button secondary" onClick={refresh}><RefreshCw size={16} />Actualizar</button>} />
     <Panel><div className="form-body hardware-filter" role="group" aria-label="Filtros de recepción">
-      <label>Collar<select value={collar} onChange={e => choose(e.target.value)}><option value="">Todos los collares</option>{(overview.data?.items ?? samples.data?.devices ?? []).map(d => <option key={d.hardware_id} value={d.hardware_id}>{d.hardware_id} · {d.name}</option>)}</select></label>
+      <label>Collar<select ref={collarSelect} value={collar} onChange={e => choose(e.target.value)}><option value="">Todos los collares</option>{(overview.data?.items ?? samples.data?.devices ?? []).map(d => <option key={d.hardware_id} value={d.hardware_id}>{d.hardware_id} · {d.name}</option>)}</select></label>
       <label>Fecha de consulta (Chile)<input type="date" value={day} onChange={e => selectDay(e.target.value || today())} /></label>
     </div></Panel>
     <SectionTabs label="Secciones de recepción" active={section} onChange={setSection} sections={[
@@ -106,21 +213,9 @@ export function HardwarePage({ farmId }: { farmId: string }) {
     </Panel>
     <ErrorNotice error={overview.error} retry={overview.reload} />
     {!overview.data && !overview.error && <Loading label="Leyendo collares…" />}
-    {overview.data && !devices.length && <Panel><Empty title="Sin collares para mostrar" compact /></Panel>}
-    <div className="hardware-collars">{devices.map(d => {
-      const s = d.latest, q = s ? quality(s) : null;
-      return <Panel key={d.hardware_id}><PanelTitle title={d.hardware_id} subtitle={`${d.name}${!d.enabled ? ' · deshabilitado' : ''}`} action={<Badge status={d.communication_status === 'recent' ? 'normal' : 'unknown'}>{d.communication_status === 'recent' ? 'Datos recientes' : d.latest ? 'Datos antiguos' : 'Sin lecturas'}</Badge>} />
-        {s ? <><div className="hardware-collar-meta"><span>{s.animal_name ?? 'Sin bovino asociado'}</span><span>{date(s.observed_at)} · {age(d.age_seconds)}</span></div>
-          <div className="hardware-metrics">
-            <div><Thermometer size={19} /><span>Temperatura<strong>{number(s.surface_temperature_c, 2)}{s.surface_temperature_c == null ? '' : ' °C'}</strong></span></div>
-            <div><Activity size={19} /><span>Movimiento<strong>{movement(s)}</strong><small>RMS {number(s.activity_index)} g</small></span></div>
-            <div><Battery size={19} /><span>Batería<strong>{battery(s)}</strong><small>{q?.usb_present === true ? 'USB conectado' : q?.usb_present === false ? 'USB desconectado' : 'USB sin informar'}{q?.battery_charging === true ? ' · cargando' : ''}</small></span></div>
-            <div><Satellite size={19} /><span>GPS<strong>{s.gnss_valid ? 'Posición válida' : 'Sin posición válida'}</strong><small>{q?.gps_satellites ?? '—'} satélites usados · HDOP {number(q?.gps_hdop, 2)}</small></span></div>
-          </div>
-          <div className="hardware-collar-meta"><span>#{s.seq} · {reason(s)}</span><button className="text-button" onClick={() => setSelected(s)}>Ver todos los datos →</button></div>
-        </> : <Empty title="Esperando primera lectura" />}
-      </Panel>;
-    })}</div>
+    {overview.data && (currentCollar
+      ? <CollarReceptionDetail device={currentCollar} onSample={setSelected} onBack={() => { choose(''); collarSelect.current?.focus(); }} />
+      : <CollarReceptionList devices={devices} onView={viewCollar} />)}
     {section === 'summary' && <Panel><PanelTitle title="Ubicación de los collares" subtitle="Última posición válida de cada collar, incluso sin asignación a bovino. Gris: posición histórica. No se inventan coordenadas cuando el GPS no tiene fix." />
       <CattleMap collars={positions} history={history} height="small" />
       <p className="sensor-caption">{positions.length} collares con posición registrada. {collar ? 'La trayectoria corresponde solo a las lecturas de la página del historial seleccionada.' : 'Selecciona un collar para ver su trayectoria sin unir recorridos de animales distintos.'} La última posición puede ser anterior al último paquete.</p>

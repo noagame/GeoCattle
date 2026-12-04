@@ -2,7 +2,6 @@
 import base64
 import hashlib
 import hmac
-import json
 import secrets
 import struct
 import time
@@ -13,6 +12,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from sqlalchemy import text, update
+from .audit_log import audit  # noqa: F401  (punto de importación histórico)
 from .models import LoginSession, utcnow
 from .settings import settings
 
@@ -74,7 +74,9 @@ def actor_for(db, user, session):
 
 
 def user_json(user):
-    return {k:getattr(user,k) for k in ('id','username','email','full_name','phone','role','farm_id','farms','mfa_enabled')}
+    from .farm_access import capabilities_for
+    return {**{k:getattr(user,k) for k in ('id','username','email','full_name','phone','role','farm_id','farms','mfa_enabled')},
+            'capabilities':capabilities_for(user)}
 
 
 def cipher():
@@ -180,17 +182,3 @@ def require_step_up(request):
     session=request.state.session
     if session.step_up_at is None or utcnow()-session.step_up_at>timedelta(minutes=10):
         raise HTTPException(403,'Se requiere doble verificación reciente para administrar colaboradores o confianza')
-
-
-def audit(db,user,action,kind,ident=None,before=None,after=None):
-    farm_id=getattr(user,'farm_id',None)
-    if settings().mirror_mode == 'replica':
-        execute(db,"""INSERT INTO mirror_audit_log(id,actor_id,farm_id,action,object_type,object_id,after)
-            VALUES(:i,:u,:f,:c,:k,:o,CAST(:v AS jsonb))""", i=uuid4(), u=user.id, f=farm_id, c=action,
-            k=kind, o=str(ident or user.id), v=json.dumps(after, default=str) if after is not None else None)
-        return
-    account=one(db,'SELECT account_id FROM farms WHERE id=:f',f=farm_id) if farm_id else None
-    execute(db,"""INSERT INTO audit_log(id,farm_id,account_id,actor_id,actor_kind,object_type,object_id,action,at,before,after)
-       VALUES(:i,:f,:a,:u,'user',:k,:o,:c,now(),CAST(:b AS jsonb),CAST(:v AS jsonb))""",
-       i=uuid4(),f=farm_id,a=account['account_id'] if account else None,u=user.id,k=kind,o=str(ident or user.id),c=action,
-       b=json.dumps(before,default=str) if before is not None else None,v=json.dumps(after,default=str) if after is not None else None)

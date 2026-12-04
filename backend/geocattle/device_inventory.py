@@ -1,4 +1,5 @@
 """Inventory creation and serialization shared by manual and detected collars."""
+from .collar_rules import offline_after
 from datetime import datetime
 from uuid import uuid4
 
@@ -64,6 +65,7 @@ def inventory_item(device, assignment, pending_version, pending_interval, pendin
         'assignment_id': assignment.id if assignment else None,
         'can_delete': not has_history,
         'last_received_at': device.last_received_at,
+        'offline_after_seconds': offline_after(device.interval_seconds),
     }
 
 

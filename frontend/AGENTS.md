@@ -2,7 +2,7 @@
 
 ## Propósito y alcance
 
-Vite sirve la interfaz React y los recursos en `public/`. `vite.config.ts` dirige `/api` al backend local en el puerto 8000. `tests/geofenceDraft.test.mjs` cubre el borrador de geocercas.
+Vite sirve la interfaz React y los recursos en `public/`. `vite.config.ts` dirige `/api` al backend local en el puerto 8000. La navegación, la sesión y las consultas del predio se mantienen en `src/`.
 
 ## Guía de trabajo
 
@@ -14,8 +14,10 @@ Vite sirve la interfaz React y los recursos en `public/`. `vite.config.ts` dirig
 
 Desde `frontend/`, ejecuta `npm ci`, `npm test` y `npm run build`.
 
-`tests/deviceCandidates.test.mjs` comprueba que el inventario de collares y el selector de predio escapan sus nombres al renderizar.
+- `tests/route.test.mjs` verifica los enlaces por hash y sus parámetros.
+- `tests/farmData.test.mjs` verifica consultas y sondeo compartidos, invalidación y aislamiento entre predios.
+- `tests/geofenceDraft.test.mjs` cubre el borrador de geocercas. `tests/deviceCandidates.test.mjs` comprueba el escape de nombres en el inventario y el selector de predio.
 
 ## Child DOX Index
 
-- [src/AGENTS.md](src/AGENTS.md) — interfaz, API web, mapas, geocercas y telemetría.
+- [src/AGENTS.md](src/AGENTS.md) — interfaz, sesión, navegación, datos del predio, mapas, geocercas y telemetría.

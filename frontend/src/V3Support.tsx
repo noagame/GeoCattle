@@ -21,14 +21,16 @@ const statusLabels: Record<SupportStatus, string> = {
 };
 const pageSize = 25;
 
-export function SupportPage({ admin, notify, onChange }: { admin: boolean; notify: Notify; onChange: () => void }) {
+export function SupportPage({ admin, changeEmail, notify, onChange }: {
+  admin: boolean; changeEmail: boolean; notify: Notify; onChange: () => void;
+}) {
   const { replica, canWrite } = useMirror();
   const canCreate = !admin && canWrite('support_request');
   const canReview = admin && canWrite('admin');
   const canMarkRead = !admin && canWrite('account');
   const [status, setStatus] = useState<SupportStatus | ''>(admin ? 'pending' : '');
   const [offset, setOffset] = useState(0);
-  const [creating, setCreating] = useState(!admin && location.hash === '#support?kind=change_email');
+  const [creating, setCreating] = useState(!admin && changeEmail);
   const [review, setReview] = useState<SupportRequest | null>(null);
   const [reading, setReading] = useState('');
   const [error, setError] = useState('');
@@ -82,7 +84,7 @@ export function SupportPage({ admin, notify, onChange }: { admin: boolean; notif
       {requests.data && (offset > 0 || total > pageSize) &&
         <Pagination offset={offset} count={requests.data.items.length} total={total} limit={pageSize} onChange={setOffset} />}
     </Panel>
-    {canCreate && creating && <SupportForm onClose={() => setCreating(false)} onSaved={queued => {
+    {canCreate && creating && <SupportForm changeEmail={changeEmail} onClose={() => setCreating(false)} onSaved={queued => {
       setCreating(false); setStatus(''); setOffset(0); reload();
       if (!queued) notify('Solicitud enviada a administración.');
     }} />}
@@ -94,8 +96,8 @@ export function SupportPage({ admin, notify, onChange }: { admin: boolean; notif
   </>;
 }
 
-function SupportForm({ onClose, onSaved }: { onClose: () => void; onSaved: (queued: boolean) => void }) {
-  const [kind, setKind] = useState<'change_email' | 'access_issue'>(location.hash === '#support?kind=change_email' ? 'change_email' : 'access_issue');
+function SupportForm({ changeEmail, onClose, onSaved }: { changeEmail: boolean; onClose: () => void; onSaved: (queued: boolean) => void }) {
+  const [kind, setKind] = useState<'change_email' | 'access_issue'>(changeEmail ? 'change_email' : 'access_issue');
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

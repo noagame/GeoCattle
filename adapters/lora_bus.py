@@ -9,6 +9,8 @@ from datetime import timedelta
 import json
 import re
 
+from adapters.collar_reading import decode, decode_json
+
 MAX_USB_LINE_BYTES = 8192
 MAX_BATCH_READINGS = 4
 MAX_TRANSPORT_DELAY_MS = 1_800_000
@@ -85,8 +87,6 @@ def decode_many(line, received_at, radio=None, receiver='PC-COM5', *, reception=
         message = json.loads(text, object_pairs_hook=_unique_keys,
                              parse_constant=_invalid_constant)
     if not isinstance(message, dict) or 'gc_bus' not in message:
-        # Lazy import avoids the lora_json -> lora_usb compatibility cycle.
-        from adapters.lora_usb import decode
         item = decode(line, received_at, radio, receiver)
         return DecodedLine((item,) if item else ())
     required = {'gc_bus', 'receiver', 'batch', 'readings'}
@@ -100,7 +100,6 @@ def decode_many(line, received_at, radio=None, receiver='PC-COM5', *, reception=
     records = message['readings']
     if not isinstance(records, list) or not 1 <= len(records) <= MAX_BATCH_READINGS:
         raise ValueError('Bus USB requiere entre una y cuatro lecturas')
-    from adapters.lora_json import decode_json
     readings, errors = [], []
     for index, record in enumerate(records, 1):
         try:

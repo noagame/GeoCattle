@@ -20,14 +20,18 @@ from sqlalchemy.orm import aliased
 from .db import get_db
 from .device_candidates import lock_device_identity
 from .device_inventory import create_inventory_device, delete_inventory_device, device_json, devices_json
-from .hardware_api import period as farm_day_period
+from .farm_period import check_instants, day_bounds
+from .farm_telemetry import READING_KEYS
 from .mirror_api import blocks_write, router as mirror_router
+from .mirror_policy import mirror_write
+from .mirror_reads import replica_read_ids
 from .mirror_policy import WRITE_DENIED
 from .mirror_replay import replay_for
 from .models import *
 from .report_exports import CsvDelimiter, EXPORT_LIMIT, ExportFormat, export_response
 from .schemas import *
-from .security import admin_login_requires_mfa, current_user, owner, operator, service_auth, create_session, token_hash, verify_password, hash_password
+from .farm_access import OUTSIDE_FARM, active_farm, can, entity, operator, owner
+from .security import admin_login_requires_mfa, current_user, service_auth, create_session, token_hash, verify_password, hash_password
 from .domain import ingest, append_audit, freshness, at_time, check_timeouts, clear_animal_monitoring, resolve_assignment_events, reset_pasture_monitoring, temperature_alert, low_activity_alert
 from .settings import settings
 
@@ -134,16 +138,10 @@ async def security_headers(request,call_next):
         logging.getLogger('geocattle.metrics').warning('Métrica no persistida; revisar conexión/configuración de observabilidad')
     return response
 
-def accessible(db,model,ident,user,lock=False,*,no_key_update=False):
-    query=select(model).where(model.id==ident,model.farm_id==user.farm_id)
-    row=db.scalar(query.with_for_update(key_share=no_key_update) if lock else query)
-    if not row: raise HTTPException(403,"Recurso no autorizado para este predio")
-    return row
-
 from .v3_security import user_json
 def telemetry_json(t):
     if t is None:return None
-    keys=["id","device_id","animal_id","session_id","seq","observed_at","received_at","longitude","latitude","gnss_valid","surface_temperature_c","activity_index","battery_mv","source","quality","config_version"]
+    keys=[*READING_KEYS,"config_version"]
     return {k:getattr(t,k) for k in keys}
 def events_json(db,events):
     if not events:
@@ -243,10 +241,6 @@ def valid_effective(t):
     if t>now+timedelta(seconds=5):raise HTTPException(422,"Vigencia futura no admitida en esta versión")
     return t
 
-def period(start,end):
-    for v in (start,end):
-        if v is not None and (v.tzinfo is None or v.utcoffset() is None):raise HTTPException(422,"Rango UTC requiere zona horaria")
-    if start and end and start>=end:raise HTTPException(422,"Inicio debe preceder al fin")
 
 @api.get("/health")
 def health(db=Depends(get_db, scope="function")):
@@ -254,6 +248,7 @@ def health(db=Depends(get_db, scope="function")):
     return {"status":"ok","environment":settings().app_env,"database":"postgresql-postgis"}
 
 @api.post("/auth/login")
+@mirror_write('local')
 def login(body:LoginIn,request:Request,response:Response,db=Depends(get_db, scope="function")):
     origin=request.headers.get("origin")
     if origin and origin not in {s.strip() for s in settings().allowed_origins.split(",")}:
@@ -301,6 +296,7 @@ def login(body:LoginIn,request:Request,response:Response,db=Depends(get_db, scop
 @api.get("/auth/me")
 def me(request:Request,user=Depends(current_user)):return {"user":user_json(user),"csrf_token":request.state.session.csrf_token}
 @api.post("/auth/logout",status_code=204)
+@mirror_write('local')
 def logout(request:Request,response:Response,user=Depends(current_user),db=Depends(get_db, scope="function")):
     request.state.session.revoked_at=utcnow()
     response.delete_cookie("geocattle_session",path="/",httponly=True,secure=settings().cookie_secure,samesite="lax")
@@ -317,12 +313,12 @@ def dashboard(user=Depends(current_user),db=Depends(get_db, scope="function")):
 def animals(q:str=Query(default="",max_length=100),sector_id:UUID|None=None,limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db, scope="function")):
     query=select(Animal).where(Animal.farm_id==user.farm_id)
     if q:query=query.where(or_(Animal.diio.ilike(f"%{q}%"),Animal.name.ilike(f"%{q}%")))
-    if sector_id:accessible(db,Sector,sector_id,user);query=query.where(Animal.sector_id==sector_id)
+    if sector_id:entity(db,Sector,sector_id,user);query=query.where(Animal.sector_id==sector_id)
     total=db.scalar(select(func.count()).select_from(query.subquery()))
     return {"items":animals_json(db,db.scalars(query.order_by(Animal.diio).limit(limit).offset(offset)).all()),"total":total}
 @api.get("/animals/{animal_id}")
 def animal(animal_id:UUID,user=Depends(current_user),db=Depends(get_db, scope="function")):
-    a=accessible(db,Animal,animal_id,user)
+    a=entity(db,Animal,animal_id,user)
     result=animals_json(db,[a])[0]
     at=utcnow()
     collar=db.scalar(select(Assignment).where(Assignment.animal_id==a.id,Assignment.farm_id==user.farm_id,at_time(Assignment,at)))
@@ -336,7 +332,7 @@ def animal(animal_id:UUID,user=Depends(current_user),db=Depends(get_db, scope="f
 
 @api.get("/animals/{animal_id}/assignments")
 def association_history(animal_id:UUID,limit:int=Query(50,ge=1,le=200),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db,scope="function")):
-    accessible(db,Animal,animal_id,user)
+    entity(db,Animal,animal_id,user)
     params={"animal":animal_id,"farm":user.farm_id,"at":utcnow(),"limit":limit,"offset":offset}
     total=db.scalar(text("""SELECT (SELECT count(*) FROM assignments WHERE animal_id=:animal AND farm_id=:farm)
         +(SELECT count(*) FROM pasture_assignments WHERE animal_id=:animal AND farm_id=:farm)"""),params)
@@ -359,7 +355,7 @@ def association_history(animal_id:UUID,limit:int=Query(50,ge=1,le=200),offset:in
 @api.post("/animals",status_code=201)
 def create_animal(body:AnimalIn,user=Depends(owner),db=Depends(get_db, scope="function")):
     if body.sector_id:
-        sector=accessible(db,Sector,body.sector_id,user)
+        sector=entity(db,Sector,body.sector_id,user)
         if not sector.active:raise HTTPException(409,"Seleccione un sector activo")
     a=Animal(id=uuid4(),farm_id=user.farm_id,**body.model_dump());db.add(a);db.flush()
     append_audit(db,user.farm_id,user.id,"animal",a.id,"create",after=body.model_dump(mode="json"))
@@ -368,11 +364,11 @@ def create_animal(body:AnimalIn,user=Depends(owner),db=Depends(get_db, scope="fu
     return animals_json(db,[a])[0]
 @api.patch("/animals/{animal_id}")
 def update_animal(animal_id:UUID,body:AnimalPatch,user=Depends(owner),db=Depends(get_db, scope="function")):
-    a=accessible(db,Animal,animal_id,user,True)
+    a=entity(db,Animal,animal_id,user,True)
     changes=body.model_dump(exclude_unset=True)
     if any(changes.get(k)==None for k in ("name","orientation","enabled") if k in changes):raise HTTPException(422,"Nombre orientación y habilitación no pueden ser nulos")
     if body.sector_id:
-        sector=accessible(db,Sector,body.sector_id,user)
+        sector=entity(db,Sector,body.sector_id,user)
         if not sector.active and body.sector_id!=a.sector_id:raise HTTPException(409,"Seleccione un sector activo")
     if "sector_id" in changes:
         zone=db.scalar(select(PastureAssignment).where(PastureAssignment.animal_id==a.id,at_time(PastureAssignment,utcnow())))
@@ -385,7 +381,7 @@ def update_animal(animal_id:UUID,body:AnimalPatch,user=Depends(owner),db=Depends
     return animals_json(db,[a])[0]
 @api.get("/animals/{animal_id}/history")
 def history(animal_id:UUID,start:datetime|None=None,end:datetime|None=None,limit:int=Query(500,ge=1,le=1000),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db, scope="function")):
-    accessible(db,Animal,animal_id,user);period(start,end)
+    entity(db,Animal,animal_id,user);check_instants(start,end)
     query=select(Telemetry).where(Telemetry.animal_id==animal_id,Telemetry.farm_id==user.farm_id)
     if start:query=query.where(Telemetry.observed_at>=start)
     if end:query=query.where(Telemetry.observed_at<end)
@@ -413,10 +409,10 @@ def close_assignment(assignment_id:UUID,body:AssignmentClose|None=None,user=Depe
     target=db.execute(select(Assignment.animal_id,Assignment.device_id).where(
         Assignment.id==assignment_id,Assignment.farm_id==user.farm_id)).one_or_none()
     if target is None:
-        raise HTTPException(403,"Recurso no autorizado para este predio")
-    accessible(db,Animal,target.animal_id,user,True,no_key_update=True)
-    accessible(db,Device,target.device_id,user,True)
-    assignment=accessible(db,Assignment,assignment_id,user,True)
+        raise HTTPException(403,OUTSIDE_FARM)
+    entity(db,Animal,target.animal_id,user,True,no_key_update=True)
+    entity(db,Device,target.device_id,user,True)
+    assignment=entity(db,Assignment,assignment_id,user,True)
     now=utcnow()
     at=(body.effective_at if body else None) or now
     if at>now:
@@ -431,8 +427,8 @@ def close_assignment(assignment_id:UUID,body:AssignmentClose|None=None,user=Depe
 
 @api.post("/assignments",status_code=201)
 def assign(body:AssignmentIn,user=Depends(owner),db=Depends(get_db, scope="function")):
-    animal=accessible(db,Animal,body.animal_id,user,True)
-    device=accessible(db,Device,body.device_id,user,True)
+    animal=entity(db,Animal,body.animal_id,user,True)
+    device=entity(db,Device,body.device_id,user,True)
     if not animal.enabled or not device.enabled:raise HTTPException(422,"Animal y dispositivo deben estar habilitados")
     at=valid_effective(body.effective_at)
     existing=db.scalars(select(Assignment).where(or_(Assignment.animal_id==animal.id,Assignment.device_id==device.id),or_(Assignment.valid_to.is_(None),Assignment.valid_to>at)).with_for_update()).all()
@@ -463,14 +459,14 @@ def fences(user=Depends(current_user),db=Depends(get_db, scope="function")):
 @api.post("/geofences",status_code=201)
 def create_fence(body:GeofenceIn,user=Depends(owner),db=Depends(get_db, scope="function")):
     ids=body.sector_ids or [body.sector_id]
-    selected={sid:accessible(db,Sector,sid,user,True) for sid in sorted(ids,key=str)}
+    selected={sid:entity(db,Sector,sid,user,True) for sid in sorted(ids,key=str)}
     if any(not sector.active for sector in selected.values()):raise HTTPException(409,"Seleccione sectores activos")
     if not body.confirm_impact:raise HTTPException(422,"Debe confirmar el impacto en asignaciones vigentes")
     old=None
     if body.geofence_key:
         old=db.scalar(select(Geofence).where(Geofence.geofence_key==body.geofence_key,
             Geofence.farm_id==user.farm_id,Geofence.active).with_for_update())
-        if old is None:raise HTTPException(403,"Recurso no autorizado para este predio")
+        if old is None:raise HTTPException(403,OUTSIDE_FARM)
     elif body.expected_version:
         # Compatibility with old clients is safe only with an unambiguous fence.
         candidates=db.scalars(select(Geofence).where(Geofence.sector_id==ids[0],Geofence.farm_id==user.farm_id,Geofence.active).with_for_update()).all()
@@ -496,8 +492,8 @@ def create_fence(body:GeofenceIn,user=Depends(owner),db=Depends(get_db, scope="f
 
 @api.post("/pasture-assignments",status_code=201)
 def assign_pasture(body:PastureIn,user=Depends(owner),db=Depends(get_db, scope="function")):
-    a=accessible(db,Animal,body.animal_id,user,True,no_key_update=True)
-    g=accessible(db,Geofence,body.geofence_id,user,True)
+    a=entity(db,Animal,body.animal_id,user,True,no_key_update=True)
+    g=entity(db,Geofence,body.geofence_id,user,True)
     if not g.active:raise HTTPException(409,"Seleccione la versión activa de la geocerca")
     if not db.get(Sector,g.sector_id).active:raise HTTPException(409,"Seleccione un sector activo")
     if not a.enabled:raise HTTPException(409,"El animal debe estar habilitado para asignarle pastoreo")
@@ -531,14 +527,14 @@ def events(condition:Literal["active","resolved"]|None=None,attention:Literal["p
     return {"items":events_json(db,db.scalars(query.order_by(Event.opened_at.desc()).limit(limit).offset(offset)).all()),"total":total}
 @api.post("/events/{event_id}/actions")
 def action(event_id:UUID,body:ActionIn,user=Depends(operator),db=Depends(get_db, scope="function")):
-    e=accessible(db,Event,event_id,user,True);before={"attention":e.attention,"condition":e.condition}
+    e=entity(db,Event,event_id,user,True);before={"attention":e.attention,"condition":e.condition}
     e.attention={"acknowledge":"acknowledged","review":"in_review","conclude":"concluded","reopen":"pending"}[body.action]
     db.add(EventAction(event_id=e.id,actor_id=user.id,action=body.action,note=body.note))
     append_audit(db,user.farm_id,user.id,"event",e.id,body.action,before,{"attention":e.attention,"condition":e.condition,"note":body.note});db.flush()
     return events_json(db,[e])[0]
 @api.post("/devices/{device_id}/config",status_code=201)
 def config(device_id:UUID,body:ConfigIn,user=Depends(owner),db=Depends(get_db, scope="function")):
-    d=accessible(db,Device,device_id,user,True)
+    d=entity(db,Device,device_id,user,True)
     if not d.enabled:raise HTTPException(422,"Dispositivo deshabilitado")
     last=db.scalar(select(func.max(DeviceConfig.version)).where(DeviceConfig.device_id==d.id)) or d.config_version
     if body.expected_version!=d.config_version:raise HTTPException(409,"Versión aplicada de configuración obsoleta")
@@ -549,7 +545,7 @@ def config(device_id:UUID,body:ConfigIn,user=Depends(owner),db=Depends(get_db, s
 def settings_response(r,user):
     config=settings()
     return {**settings_json(r),"capabilities":{
-        "can_edit":bool(config.mirror_mode != 'replica' and user.farm_id and user.role in ("owner","admin")),
+        "can_edit":bool(config.mirror_mode != 'replica' and user.farm_id and can(user,"farm.manage")),
         "environment":config.app_env,
         "preventive_rules_validated":config.preventive_rules_validated,
         "preventive_rules_allowed":config.preventive_rules_allowed,
@@ -601,16 +597,13 @@ def update_settings(body:SettingsIn,user=Depends(owner),db=Depends(get_db, scope
 @api.get("/audit")
 def audit(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(owner),db=Depends(get_db, scope="function")):
     query=select(Audit).where(Audit.farm_id==user.farm_id)
-    if user.role != "admin":
+    if not can(user,"audit.platform"):
         query=query.where(Audit.object_type!="account_request", Audit.action!="account_closure_requested")
     return {"items":[{k:getattr(a,k) for k in ["id","actor_id","object_type","object_id","action","at","before","after"]} for a in db.scalars(query.order_by(Audit.at.desc()).limit(limit).offset(offset)).all()],"total":db.scalar(select(func.count()).select_from(query.subquery()))}
 @api.get("/notifications")
 def notifications(user=Depends(current_user),db=Depends(get_db, scope="function")):
     rows=db.scalars(select(Notification).join(Event).where(Event.farm_id==user.farm_id).order_by(Notification.created_at.desc()).limit(500)).all()
-    read_ids = set()
-    if rows and settings().mirror_mode == 'replica':
-        read_ids = set(db.scalars(text("SELECT notification_id FROM mirror_notification_reads WHERE user_id=:u AND notification_id=ANY(:ids)"),
-                                  {'u': user.id, 'ids': [notice.id for notice in rows]}))
+    read_ids = replica_read_ids(db, user.id, [notice.id for notice in rows])
     return {"items":[{"id":n.id,"event_id":n.event_id,"channel":n.channel,"status":'read' if n.id in read_ids else n.status,"created_at":n.created_at,"attempts":[{k:getattr(a,k) for k in ["attempt","at","status","provider_id","error"]} for a in db.scalars(select(NotificationAttempt).where(NotificationAttempt.notification_id==n.id).order_by(NotificationAttempt.attempt)).all()]} for n in rows],"total":db.scalar(select(func.count()).select_from(Notification).join(Event).where(Event.farm_id==user.farm_id))}
 @api.post("/telemetry",dependencies=[Depends(service_auth)],status_code=201)
 @api.post("/ingest/telemetry",dependencies=[Depends(service_auth)],status_code=201)
@@ -624,16 +617,14 @@ def telemetry(body:TelemetryIn,db=Depends(get_db, scope="function"),
 def export_history(format: ExportFormat, start: datetime | None = None, end: datetime | None = None,
                    animal_id: UUID | None = None, day: date | None = None, hardware_id: str | None = None,
                    delimiter: CsvDelimiter = 'comma', user=Depends(current_user), db=Depends(get_db, scope='function')):
-    farm = db.get(Farm, user.farm_id) if user.farm_id else None
-    if not farm:
-        raise HTTPException(403, 'Seleccione un predio autorizado')
+    farm = active_farm(db, user)
     if day is not None:
         if start is not None or end is not None or day == date.max:
             raise HTTPException(422, 'Selecciona un día válido o un intervalo, no ambos')
-        start, end = farm_day_period(day, farm.timezone)
-    period(start, end)
+        start, end = day_bounds(day, farm.timezone)
+    check_instants(start, end)
     if animal_id:
-        accessible(db, Animal, animal_id, user)
+        entity(db, Animal, animal_id, user)
     keys = ('animal_id', 'device_id', 'observed_at', 'received_at', 'longitude', 'latitude', 'gnss_valid',
             'surface_temperature_c', 'activity_index', 'battery_mv', 'source')
     statement = select(*(getattr(Telemetry, key) for key in keys)).where(Telemetry.farm_id == farm.id)
@@ -680,7 +671,7 @@ def export_history(format: ExportFormat, start: datetime | None = None, end: dat
                                headers={'X-Export-Limit': str(EXPORT_LIMIT)}, formats=formats)
 @api.get("/reports")
 def report(start:datetime|None=None,end:datetime|None=None,user=Depends(current_user),db=Depends(get_db, scope="function")):
-    period(start,end)
+    check_instants(start,end)
     query=select(Telemetry).where(Telemetry.farm_id==user.farm_id)
     if start:query=query.where(Telemetry.observed_at>=start)
     if end:query=query.where(Telemetry.observed_at<end)
@@ -695,19 +686,19 @@ def simulation(body:ScenarioIn,user=Depends(owner),db=Depends(get_db, scope="fun
 @api.get("/maintenance")
 def maintenance(device_id:UUID|None=None,limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db, scope="function")):
     query=select(Maintenance).where(Maintenance.farm_id==user.farm_id)
-    if device_id:accessible(db,Device,device_id,user);query=query.where(Maintenance.device_id==device_id)
+    if device_id:entity(db,Device,device_id,user);query=query.where(Maintenance.device_id==device_id)
     rows=db.scalars(query.order_by(Maintenance.at.desc()).limit(limit).offset(offset)).all()
     return {"items":[{"id":m.id,"device_id":m.device_id,"device_name":db.get(Device,m.device_id).name,"battery_id":m.battery_id,"kind":m.kind,"at":m.at,"responsible_id":m.responsible_id,"responsible_name":db.get(User,m.responsible_id).username,"result":m.result} for m in rows],"total":db.scalar(select(func.count()).select_from(query.subquery()))}
 @api.post("/maintenance",status_code=201)
 def create_maintenance(body:MaintenanceIn,user=Depends(owner),db=Depends(get_db, scope="function")):
-    d=accessible(db,Device,body.device_id,user)
+    d=entity(db,Device,body.device_id,user)
     at=valid_effective(body.at)
     m=Maintenance(id=uuid4(),farm_id=user.farm_id,device_id=d.id,battery_id=body.battery_id,kind=body.kind,at=at,responsible_id=user.id,result=body.result)
     db.add(m);db.flush();append_audit(db,user.farm_id,user.id,"maintenance",m.id,"create",after=body.model_dump(mode="json"))
     return {"id":m.id,"device_id":d.id,"device_name":d.name,"battery_id":m.battery_id,"kind":m.kind,"at":m.at,"responsible_id":user.id,"responsible_name":user.username,"result":m.result}
 @api.patch("/devices/{device_id}")
 def update_device(device_id:UUID,body:DevicePatch,user=Depends(owner),db=Depends(get_db, scope="function")):
-    d=accessible(db,Device,device_id,user,True)
+    d=entity(db,Device,device_id,user,True)
     now=utcnow()
     if not body.enabled and db.scalar(select(Assignment.id).where(Assignment.device_id==d.id,
             or_(Assignment.valid_to.is_(None),Assignment.valid_to>now)).limit(1)):
@@ -722,13 +713,13 @@ def update_device(device_id:UUID,body:DevicePatch,user=Depends(owner),db=Depends
 def delete_device(device_id:UUID,user=Depends(owner),db=Depends(get_db,scope="function")):
     hardware_id=db.scalar(select(Device.hardware_id).where(Device.id==device_id,Device.farm_id==user.farm_id))
     if hardware_id is None:
-        raise HTTPException(403,"Recurso no autorizado para este predio")
+        raise HTTPException(403,OUTSIDE_FARM)
     lock_device_identity(db,hardware_id)
-    device=accessible(db,Device,device_id,user,True)
+    device=entity(db,Device,device_id,user,True)
     delete_inventory_device(db,user,device)
 @api.patch("/sectors/{ident}")
 def patch_sector(ident:UUID,body:SectorPatch,user=Depends(owner),db=Depends(get_db,scope="function")):
-    sector=accessible(db,Sector,ident,user,True)
+    sector=entity(db,Sector,ident,user,True)
     changes=body.model_dump(exclude_unset=True)
     if 'usage' in changes:
         if 'land_use' in changes and changes['usage']!=changes['land_use']:raise HTTPException(422,"Uso inconsistente")

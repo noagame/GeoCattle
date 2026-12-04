@@ -11,6 +11,7 @@ from openpyxl import load_workbook
 
 from geocattle import v3_owner_exports as reports
 from geocattle.db import get_db
+from geocattle.farm_period import farm_days
 from geocattle.kpi_metrics import Evidence, calculate_metrics
 from geocattle.security import current_user
 
@@ -125,9 +126,9 @@ def test_period_defaults_presets_and_limits(api_client):
     for query in ('days=14', 'days=7&start=2026-11-01', 'start=2026-11-22&end=2026-11-01',
                   'start=2026-01-01&end=2027-01-02', 'end=9999-12-31'):
         assert client.get(f'{BASE}/metricas?{query}').status_code == 422
-    start, end, start_at, stop_at = reports.date_window(date(2026, 11, 1), date(2026, 11, 1), NOW, 'America/Santiago')
-    assert start == end == date(2026, 11, 1)
-    assert start_at.hour == stop_at.hour == 3 and stop_at.day == 2
+    span = farm_days(date(2026, 11, 1), date(2026, 11, 1), 'America/Santiago', now=NOW)
+    assert span.start == span.end == date(2026, 11, 1)
+    assert span.start_at.hour == span.end_at.hour == 3 and span.end_at.day == 2
 
 
 def test_inventory_and_download_formats(api_client):

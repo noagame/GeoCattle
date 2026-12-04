@@ -89,14 +89,6 @@ def current_user(request: Request,db=Depends(get_db, scope="function")):
     request.state.actor=actor
     return actor
 
-def owner(user=Depends(current_user)):
-    if user.role not in ("owner","admin"): raise HTTPException(403,"Se requiere perfil propietario")
-    return user
-
-def operator(user=Depends(current_user)):
-    if user.role not in ("owner","admin","operator","worker","veterinarian"): raise HTTPException(403,"Sin permiso de escritura")
-    return user
-
 def matches_secret_header(request: Request, name: str, expected: str) -> bool:
     # ASGI exposes header bytes through Starlette's Latin-1 decoding.
     supplied = request.headers.get(name, "").encode("latin-1")

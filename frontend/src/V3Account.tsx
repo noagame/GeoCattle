@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { Check, KeyRound, LockKeyhole, ShieldCheck, UserRound } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import { PasswordInput } from './PasswordInput';
-import { date, message, setSession, useData, write } from './api';
+import { date, message, useData, write } from './api';
+import { formatRoute } from './route';
 import { Detail, Empty, ErrorNotice, Loading, Modal, PageTitle, Panel, PanelTitle, Submit } from './ui';
 import type { Notify } from './App';
 import type { Session } from './types';
@@ -18,7 +19,9 @@ export function StepUpGate({ children, admin = false }: { children: ReactNode; a
 
   return <>{expires ? <><div className="v3-verification"><ShieldCheck size={18} /><span>Identidad verificada hasta {date(expires)}.</span><button className="text-button" onClick={() => setExpires('')}>Bloquear gestión</button></div>{children}</> : <Panel><PanelTitle title="Verifica tu identidad" subtitle="El acceso a colaboradores y permisos requiere contraseña y segundo factor." /><form className="form-body v3-narrow" onSubmit={verify}><p className="form-intro">Usa el código de tu aplicación autenticadora. Las operaciones se validan también en el servidor.</p><PasswordInput label="Contraseña" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} /><label>Código de verificación<input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} /></label><ErrorNotice error={error} /><div className="form-actions"><Submit busy={busy}>Verificar identidad</Submit></div></form></Panel>}</>;
 }
-export function ProfilePage({ notify, onUpdated, onSignedOut, mfaEnabled = false }: { notify: Notify; mfaEnabled?: boolean; onUpdated: () => void; onSignedOut: (notice?: string) => void }) {
+export function ProfilePage({ notify, onUpdated, onSession, onSignedOut, mfaEnabled = false }: {
+  notify: Notify; mfaEnabled?: boolean; onUpdated: () => void; onSession: (session: Session) => void; onSignedOut: (notice?: string) => void;
+}) {
   const canWrite = useMirror().canWrite('account');
   const profile = useData<Profile>('/v3/profile'); const [setup, setSetup] = useState(false);
   const [securityAction, setSecurityAction] = useState<'password' | 'recovery' | 'closure' | 'replace' | 'remove' | null>(null);
@@ -43,13 +46,13 @@ export function ProfilePage({ notify, onUpdated, onSignedOut, mfaEnabled = false
         </div>}
       </div>
     </Panel>
-    {setup && <MfaSetup onClose={() => setSetup(false)} onSaved={() => { setSetup(false); onUpdated(); notify('Doble verificación activada.'); }} />}
+    {setup && <MfaSetup onClose={() => setSetup(false)} onSaved={session => { setSetup(false); onSession(session); notify('Doble verificación activada.'); }} />}
     {securityAction === 'password' && <PasswordChangeForm mfaEnabled={mfaEnabled} onClose={() => setSecurityAction(null)} onSaved={onSignedOut} />}
     {securityAction === 'recovery' && <RecoveryCodesForm onClose={() => setSecurityAction(null)} />}
     {securityAction === 'closure' && <CloseAccountForm mfaEnabled={mfaEnabled} onClose={() => setSecurityAction(null)} />}
     {(securityAction === 'replace' || securityAction === 'remove') && <AuthenticatorChangeForm
       action={securityAction} onClose={() => setSecurityAction(null)}
-      onReplaced={() => { setSecurityAction(null); onUpdated(); notify('Autenticador reemplazado. Puedes generar códigos de recuperación nuevos.'); }}
+      onReplaced={session => { setSecurityAction(null); onSession(session); notify('Autenticador reemplazado. Puedes generar códigos de recuperación nuevos.'); }}
       onRemoved={required => onSignedOut(required ? 'Autenticador retirado. Inicia sesión para inscribir uno nuevo.' : 'Autenticador retirado. Vuelve a iniciar sesión.')}
     />}
   </>;
@@ -57,7 +60,7 @@ export function ProfilePage({ notify, onUpdated, onSignedOut, mfaEnabled = false
 function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => void }) {
   const [name, setName] = useState(initial.full_name ?? ''); const [phone, setPhone] = useState(initial.phone ?? ''); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   async function submit(event: FormEvent) { event.preventDefault(); setBusy(true); setError(''); try { await write('/v3/profile', { full_name: name, phone: phone || null }, 'PATCH'); onSaved(); } catch (err) { setError(message(err)); } finally { setBusy(false); } }
-  return <Panel><PanelTitle title="Datos personales" action={<UserRound size={21} />} /><form className="form-body v3-narrow" onSubmit={submit}><label>Correo de acceso<input type="email" value={initial.email ?? initial.username} disabled autoComplete="email" /><small><a href="#support?kind=change_email">Solicitar cambio de correo a soporte</a></small></label><label>Nombre completo<input required maxLength={150} autoComplete="name" value={name} onChange={e => setName(e.target.value)} /></label><label>Teléfono<input type="tel" maxLength={40} autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} /></label><ErrorNotice error={error} /><div className="form-actions"><Submit busy={busy}>Actualizar perfil</Submit></div></form></Panel>;
+  return <Panel><PanelTitle title="Datos personales" action={<UserRound size={21} />} /><form className="form-body v3-narrow" onSubmit={submit}><label>Correo de acceso<input type="email" value={initial.email ?? initial.username} disabled autoComplete="email" /><small><a href={formatRoute({ page: 'support', kind: 'change_email' })}>Solicitar cambio de correo a soporte</a></small></label><label>Nombre completo<input required maxLength={150} autoComplete="name" value={name} onChange={e => setName(e.target.value)} /></label><label>Teléfono<input type="tel" maxLength={40} autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} /></label><ErrorNotice error={error} /><div className="form-actions"><Submit busy={busy}>Actualizar perfil</Submit></div></form></Panel>;
 }
 type EnrolPreview = { email: string; role_code: 'worker' | 'veterinarian'; farm_name: string; expires_at: string; account_exists: boolean };
 export function EnrolPage({ token, onBack }: { token: string; onBack: () => void }) {
@@ -103,7 +106,7 @@ export function AuthenticatorEnrollment({ secret, otpauth_uri }: { secret: strin
 }
 
 function AuthenticatorChangeForm({ action, onClose, onReplaced, onRemoved }: {
-  action: 'replace' | 'remove'; onClose: () => void; onReplaced: () => void; onRemoved: (required: boolean) => void;
+  action: 'replace' | 'remove'; onClose: () => void; onReplaced: (session: Session) => void; onRemoved: (required: boolean) => void;
 }) {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -119,8 +122,7 @@ function AuthenticatorChangeForm({ action, onClose, onReplaced, onRemoved }: {
     try {
       if (challenge) {
         const session = await write<Session>('/auth/mfa/verify', { challenge_token: challenge.challenge_token, code });
-        setSession(session);
-        onReplaced();
+        onReplaced(session);
       } else {
         const credentials = { password, ...(useRecovery ? { recovery_code: code } : { code }) };
         if (removing) {
@@ -163,9 +165,9 @@ function AuthenticatorChangeForm({ action, onClose, onReplaced, onRemoved }: {
   </Modal>;
 }
 
-function MfaSetup({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+function MfaSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (session: Session) => void }) {
   const [password, setPassword] = useState(''); const [code, setCode] = useState(''); const [challenge, setChallenge] = useState<{ challenge_token: string; secret: string; otpauth_uri: string } | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
-  async function submit(e: FormEvent) { e.preventDefault(); setBusy(true); setError(''); try { if (!challenge) { setChallenge(await write('/auth/mfa/setup', { password })); setPassword(''); } else { const session = await write<Session>('/auth/mfa/verify', { challenge_token: challenge.challenge_token, code }); setSession(session); onSaved(); } } catch (err) { setError(message(err)); } finally { setBusy(false); } }
+  async function submit(e: FormEvent) { e.preventDefault(); setBusy(true); setError(''); try { if (!challenge) { setChallenge(await write('/auth/mfa/setup', { password })); setPassword(''); } else { onSaved(await write<Session>('/auth/mfa/verify', { challenge_token: challenge.challenge_token, code })); } } catch (err) { setError(message(err)); } finally { setBusy(false); } }
   return <Modal title="Activar doble verificación" onClose={onClose}><form className="form-body" onSubmit={submit}>{challenge ? <><AuthenticatorEnrollment secret={challenge.secret} otpauth_uri={challenge.otpauth_uri} /><label>Código de la aplicación<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} /></label></> : <PasswordInput label="Confirma tu contraseña" required autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} />}<ErrorNotice error={error} /><div className="form-actions"><button type="button" className="button secondary" onClick={onClose}>Cancelar</button><Submit busy={busy}>{challenge ? 'Verificar y activar' : 'Configurar segundo factor'}</Submit></div></form></Modal>;
 }
 

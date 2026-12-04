@@ -10,6 +10,7 @@ import type { List } from './types';
 import type { Farm, Invitation, InvitationMailStatus, Member, Trust, UserNotice } from './v3types';
 import { changeLabels, roleLabels } from './v3types';
 import { useMirror } from './MirrorMode';
+import { formatRoute } from './route';
 
 export function FarmsPage({ notify, onUpdated, admin = false }: { notify: Notify; admin?: boolean; onUpdated: () => void }) {
   const canWrite = useMirror().canWrite('farm');
@@ -56,7 +57,7 @@ function TeamContent({ notify, admin }: { notify: Notify; admin: boolean }) {
     setInviting(false);
     setShowExpired(false);
     refresh();
-    if (result.invitation_token) setLink(result.invitation_url ?? `${location.origin}${location.pathname}#enrol=${encodeURIComponent(result.invitation_token)}`);
+    if (result.invitation_token) setLink(result.invitation_url ?? `${location.origin}${location.pathname}${formatRoute({ page: 'enrol', token: result.invitation_token, legacy: true })}`);
     notify(result.delivery === 'queued' ? 'Invitación creada. El correo está en cola de envío.'
       : 'Invitación creada. Copia el enlace y envíalo al destinatario.');
   }
@@ -163,7 +164,7 @@ export function UserNotifications({ notify, onChange }: { notify: Notify; onChan
               <small>{date(n.created_at)}</small>
             </div>
             <div className="v3-inline-actions">
-              {n.request_id && <a className="button secondary small" href={`#changes?request=${encodeURIComponent(n.request_id)}`}>Abrir solicitud</a>}
+              {n.request_id && <a className="button secondary small" href={formatRoute({ page: 'changes', request: n.request_id })}>Abrir solicitud</a>}
               {n.read_at ? <span className="neutral-tag"><Check size={14} />Leído</span>
                 : canMarkRead && <button className="button secondary small" disabled={busy === n.id} onClick={() => mark(n.id)}>Marcar leído</button>}
             </div>

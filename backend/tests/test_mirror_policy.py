@@ -113,3 +113,39 @@ def test_owner_conversion_is_an_admin_order_only():
     assert write_kind('POST', path, {'max_farms': 1}, platform_admin=True, veterinarian=False) == 'admin_order'
     assert write_kind('POST', path, {'max_farms': 1}, platform_admin=False, veterinarian=True) is None
     assert write_target('PATCH', path) is None
+
+
+def test_mirror_contract_is_declared_on_the_routes():
+    """El PC y la réplica comparten este contrato; cambiarlo exige actualizar ambos lados."""
+    from geocattle.mirror_policy import route_table
+
+    declared = {(method, path, declaration.target, declaration.sealed)
+                for method, path, _regex, _params, declaration in route_table()}
+    v3, auth = '/api/v1/v3', '/api/v1/auth'
+    assert declared == {
+        ('POST', auth + '/login', 'local', ()), ('POST', auth + '/logout', 'local', ()),
+        ('POST', auth + '/mfa/verify', 'local', ()), ('POST', auth + '/step-up', 'local', ()),
+        ('POST', auth + '/context', 'local', ()), ('POST', v3 + '/notifications/{ident}/read', 'local', ()),
+        ('POST', v3 + '/admin/owners', 'admin_order', ('password',)),
+        ('PATCH', v3 + '/admin/owners/{ident}', 'admin_order', ()),
+        ('PATCH', v3 + '/admin/users/{ident}', 'admin_order', ()),
+        ('POST', v3 + '/admin/users/{ident}/owner', 'admin_order', ()),
+        ('POST', v3 + '/changes/{ident}/decision', 'admin_order', ()),
+        ('POST', auth + '/support-requests/{ident}/decision', 'admin_order', ()),
+        ('POST', v3 + '/changes', 'change', ()),
+        ('POST', DRAFTS, 'draft_revision', ()), ('PUT', DRAFTS + '/{ident}', 'draft_revision', ()),
+        ('DELETE', DRAFTS + '/{ident}', 'draft_revision', ()),
+        ('POST', DRAFTS + '/{ident}/submit', 'draft_revision', ()),
+        ('POST', SUPPORT_REQUESTS, 'support_request', ()),
+    }
+
+
+def test_sealed_fields_round_trip_and_reject_tampering():
+    from geocattle.mirror_policy import MirrorWrite, seal, unseal
+
+    declaration = MirrorWrite('admin_order', ('password',))
+    stored = seal(declaration, {'email': 'qa@example.invalid', 'password': 'secreto-temporal'})
+    assert stored['password'] != 'secreto-temporal' and stored['email'] == 'qa@example.invalid'
+    assert unseal(declaration, stored)['password'] == 'secreto-temporal'
+    with pytest.raises(ValueError):
+        unseal(declaration, {**stored, 'password': 'alterado'})

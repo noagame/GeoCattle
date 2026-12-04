@@ -27,6 +27,9 @@ except ImportError:
     from configure import write_configuration
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from adapters import private_config  # noqa: E402
 PUBLIC_EDGES = ('cloudflare', 'caddy')
 CADDY_DOMAIN = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?')
 DOCKER_ACADEMIC = {
@@ -62,7 +65,7 @@ class ProjectError(RuntimeError):
 
 
 def config_path(args):
-    defaults = {'simulation': '.env', 'development': '.env.docker', 'production': '.env.pilot'}
+    defaults = private_config.DOCKER_FILES
     path = args.env_file or Path(defaults[args.environment])
     path = (ROOT / path).resolve() if not path.is_absolute() else path.resolve()
     if path == (ROOT / '.env.academic').resolve():
@@ -73,16 +76,7 @@ def config_path(args):
 def read_config(path, environment):
     if not path.is_file():
         raise ProjectError('Falta configuracion. Ejecuta primero la accion prepare para ese entorno.')
-    values = {}
-    for line in path.read_text(encoding='utf-8-sig').splitlines():
-        line = line.strip()
-        if not line or line.startswith('#') or '=' not in line:
-            continue
-        key, value = line.split('=', 1)
-        key, value = key.strip(), value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-            value = value[1:-1]
-        values[key] = value
+    values = private_config.read(path)
     if values.get('APP_ENV') != environment or values.get('SIMULATION_ENABLED', '').lower() != str(environment == 'simulation').lower():
         raise ProjectError('El archivo pertenece a otro entorno. No se modifico; elige el --environment y --env-file correctos.')
     if not re.fullmatch('[a-z0-9][a-z0-9_-]*', values.get('COMPOSE_PROJECT_NAME', '')):

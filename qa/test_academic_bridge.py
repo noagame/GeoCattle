@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 spec = importlib.util.spec_from_file_location('academic_bridge', Path(__file__).resolve().parents[1] / 'adapters' / 'academic_bridge.py')
@@ -54,7 +55,8 @@ class BridgeTests(unittest.TestCase):
         # Abrir la misma cola conserva el paquete aunque reinicie el proceso.
         recovered = bridge.Spool(self.spool.path)
         Handler.status = 201
-        self.assertEqual(recovered.deliver(self.url, 'qa-only', self.acks.append), 1)
+        with patch('adapters.delivery_queue.time.time', return_value=10**10):
+            self.assertEqual(recovered.deliver(self.url, 'qa-only', self.acks.append), 1)
         self.assertEqual(recovered.remaining(), 0)
         self.assertTrue(self.acks[0]['persisted'])
         self.assertEqual(self.acks[0]['seq'], 1)

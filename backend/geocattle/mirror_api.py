@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from .db import get_db
-from .mirror_policy import CHANGES, CREATE_OWNER, WRITE_DENIED, kind_enabled, owner_password_cipher, write_kind, write_target
+from .mirror_policy import WRITE_DENIED, declared, kind_enabled, kind_for, seal, write_target
 from .mirror_tables import SUBSCRIPTION
 from .models import utcnow
+from .farm_access import is_platform_admin, platform_admin
 from .security import current_user, matches_secret_header
 from .settings import settings
 from .v3_security import audit, execute, one, rows
@@ -45,18 +46,19 @@ def queue_write(request, db, user, body):
         return None
     payload = body if isinstance(body, dict) else body.model_dump(mode='json', exclude_unset=True)
     method, path = request.method, request.url.path
-    kind = write_kind(method, path, payload, platform_admin=user.base_role == 'admin',
-                      veterinarian=user.role == 'veterinarian' and user.farm_id is not None)
+    # La ruta atendida declara su destino con @mirror_write; sin declaración no se encola.
+    declaration = declared(request.scope.get('endpoint'))
+    target = declaration.target if declaration else None
+    kind = kind_for(target, payload, platform_admin=is_platform_admin(user),
+                    veterinarian=user.role == 'veterinarian' and user.farm_id is not None)
     if kind is None or not kind_enabled(kind):
         raise HTTPException(403, WRITE_DENIED)
-    previous = previous_change(db, user, path, payload) if path == CHANGES else None
+    previous = previous_change(db, user, path, payload) if target == 'change' else None
     if previous is not None:
         return JSONResponse(status_code=202, content={'queued': True, 'outbox_id': str(previous['id']), 'status': 'queued'})
     ident = uuid4()
-    if path == CREATE_OWNER:
-        # Keep the temporary password out of the durable queue and audit in clear text.
-        secret = owner_password_cipher().encrypt(payload['password'].encode()).decode('ascii')
-        payload = {**payload, 'password': secret}
+    # Los campos protegidos (la contraseña temporal del dueño) no quedan en claro en la cola ni en la auditoría.
+    payload = seal(declaration, payload)
     try:
         encoded = json.dumps(payload, allow_nan=False)
     except (TypeError, ValueError):
@@ -112,9 +114,7 @@ def submissions(limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge
 
 
 @router.get('/status')
-def status(user=Depends(current_user), db=Depends(get_db, scope='function')):
-    if user.base_role != 'admin':
-        raise HTTPException(403, 'Se requiere administrador de plataforma')
+def status(user=Depends(platform_admin), db=Depends(get_db, scope='function')):
     config = settings()
     pulse = heartbeat(db) if config.mirror_mode != 'off' else None
     subscription = None

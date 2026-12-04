@@ -9,11 +9,12 @@ from pydantic import Field
 
 from .db import get_db
 from .mirror_api import queue_write
-from .mirror_policy import DRAFTS, WRITE_DENIED
+from .mirror_policy import DRAFTS, WRITE_DENIED, mirror_write
 from .mirror_replay import replay_for
 from .security import current_user
 from .settings import settings
-from .v3_api import ChangeIn, Strict, farm_scope, lock_change, scoped, submit
+from .farm_access import ensure, farm_scope, record
+from .v3_api import ChangeIn, Strict, lock_change, submit
 from .v3_security import execute, one, rows
 
 
@@ -38,8 +39,7 @@ class FinishDraftIn(Strict):
 
 
 def draft_actor(user):
-    if user.role not in ('admin', 'owner', 'veterinarian'):
-        raise HTTPException(403, 'Sin permiso para gestionar borradores')
+    ensure(user, 'drafts.use')
     return farm_scope(user)
 
 
@@ -134,6 +134,7 @@ def list_drafts(user=Depends(current_user), db=Depends(get_db, scope='function')
 
 
 @router.post('', status_code=201)
+@mirror_write('draft_revision')
 def create_draft(body: DraftIn, request: Request, user=Depends(current_user), db=Depends(get_db, scope='function')):
     replica_draft_actor(user)
     farm_id = draft_actor(user)
@@ -148,7 +149,7 @@ def create_draft(body: DraftIn, request: Request, user=Depends(current_user), db
                     and (body.expected_version is None or old['expected_version'] == body.expected_version)):
                 return old
             raise HTTPException(409, 'El identificador del borrador ya está en uso')
-    animal = scoped(db, 'animals', body.animal_id, user)
+    animal = record(db, 'animals', body.animal_id, user)
     expected_version = body.expected_version or animal['version']
     queued = queue_write(request, db, user, body.model_copy(update={'expected_version': expected_version}))
     if queued is not None:
@@ -158,6 +159,7 @@ def create_draft(body: DraftIn, request: Request, user=Depends(current_user), db
 
 
 @router.put('/{ident}')
+@mirror_write('draft_revision')
 def revise_draft(ident: UUID, body: RevisionIn, request: Request, user=Depends(current_user), db=Depends(get_db, scope='function')):
     queued = queue_draft_item(request, db, user, ident, body)
     if queued is not None:
@@ -176,6 +178,7 @@ def revise_draft(ident: UUID, body: RevisionIn, request: Request, user=Depends(c
 
 
 @router.post('/{ident}/submit')
+@mirror_write('draft_revision')
 def submit_draft(ident: UUID, request: Request, body: FinishDraftIn | None = None,
                  user=Depends(current_user), db=Depends(get_db, scope='function')):
     queued = queue_draft_item(request, db, user, ident, body or FinishDraftIn())
@@ -201,6 +204,7 @@ def submit_draft(ident: UUID, request: Request, body: FinishDraftIn | None = Non
 
 
 @router.delete('/{ident}')
+@mirror_write('draft_revision')
 def discard_draft(ident: UUID, request: Request, body: FinishDraftIn | None = None,
                   user=Depends(current_user), db=Depends(get_db, scope='function')):
     queued = queue_draft_item(request, db, user, ident, body or FinishDraftIn())

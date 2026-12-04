@@ -11,6 +11,7 @@ import type { Farm, Kpis, KpiFarmOption, Owner } from './v3types';
 import { roleLabels } from './v3types';
 import { useMirror } from './MirrorMode';
 import { isQueuedWrite } from './mirror';
+import { formatRoute } from './route';
 
 function bytes(value:number|null|undefined) { if(value==null)return 'Sin medición'; const units=['B','KB','MB','GB','TB']; let n=value,i=0; while(n>=1024 && i<units.length-1){n/=1024;i++;} return `${n.toLocaleString('es-CL',{maximumFractionDigits:1})} ${units[i]}`; }
 function dateBounds(from: string, through: string) {
@@ -153,6 +154,6 @@ function ResetIssueForm({ user, onClose }: { user: AdminUser; onClose: () => voi
   const [password, setPassword] = useState(''); const [code, setCode] = useState('');
   const [result, setResult] = useState<{ reset_token: string; expires_at: string } | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   async function submit(event: FormEvent) { event.preventDefault(); setBusy(true); setError(''); try { const response = await write<{ reset_token: string; expires_at: string }>('/auth/password/reset-issue', { user_id: user.id, password, code }); setPassword(''); setCode(''); setResult(response); } catch (error) { setError(message(error)); } finally { setBusy(false); } }
-  const link = result ? `${location.origin}${location.pathname}#reset?token=${encodeURIComponent(result.reset_token)}` : '';
+  const link = result ? `${location.origin}${location.pathname}${formatRoute({ page: 'reset', token: result.reset_token })}` : '';
   return <Modal title="Restablecer acceso de usuario" onClose={onClose}>{result ? <div className="form-body"><div className="notice"><ShieldCheck size={18} /><span>Entrega este enlace únicamente al titular por un canal privado. Se muestra una vez y no se envía correo automáticamente.</span></div><label>Enlace privado de recuperación<input readOnly autoComplete="off" value={link} onFocus={event => event.currentTarget.select()} /></label><p className="form-intro">Vence: {fullDate(result.expires_at)}, hora de Chile. El usuario define su contraseña nueva; su segundo factor permanece activo.</p><div className="form-actions"><button className="button primary" onClick={onClose}>Cerrar</button></div></div> : <form className="form-body" onSubmit={submit}><p className="form-intro">Titular: {user.full_name || user.email || user.username}. {user.email || user.username}</p><PasswordInput label="Tu contraseña de administrador" required autoComplete="current-password" maxLength={256} value={password} onChange={event => setPassword(event.target.value)} /><label>Código nuevo de tu aplicación autenticadora<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={event => setCode(event.target.value.replace(/\D/g, ''))} /></label><ErrorNotice error={error} /><div className="form-actions"><button type="button" className="button secondary" disabled={busy} onClick={onClose}>Cancelar</button><Submit busy={busy}>Generar enlace privado</Submit></div></form>}</Modal>;
 }

@@ -1118,3 +1118,16 @@ def test_simulation_refuses_physical_candidate_registration(v3, monkeypatch):
     }, headers={'X-Ingest-Key': settings().ingest_key, 'X-Farm-ID': str(v3.farms['owner'].id)})
     assert response.status_code == 403, response.text
     assert owner.get('/api/v1/v3/device-candidates').json() == {'items': []}
+
+
+def test_audit_rows_record_person_and_account_in_v1_and_v3_routes(v3):
+    owner = v3.client('owner')
+    sector = owner.post('/api/v1/sectors', json={'name': 'QA sector auditado'})
+    assert sector.status_code == 201, sector.text
+    assert owner.patch('/api/v1/v3/profile', json={'full_name': 'QA dueño auditado'}).status_code == 200
+    rows = v3.db.execute(text("""SELECT object_type,actor_kind,account_id FROM audit_log
+        WHERE actor_id=:u AND object_type IN ('sector','user') ORDER BY object_type"""),
+        {'u': v3.users['owner'].id}).all()
+    expected = v3.farms['owner'].account_id
+    assert [(r.object_type, r.actor_kind, r.account_id) for r in rows] == [
+        ('sector', 'user', expected), ('user', 'user', expected)]

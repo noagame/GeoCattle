@@ -7,7 +7,8 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
-from .models import Audit, Device, Farm, utcnow
+from .audit_log import append_audit
+from .models import Device, Farm, utcnow
 from .schemas import HARDWARE_ID_PATTERN, DeviceCandidateIn
 from .settings import settings
 
@@ -97,11 +98,9 @@ def audit_first_detection(db, farm_id, candidate, actor=None):
     """Audit only the first sighting; repeated packets update the candidate without new entries."""
     if candidate['seen_count'] != 1:
         return
-    # domain.py imports this module, so the audit row is added directly.
-    db.add(Audit(farm_id=farm_id, actor_id=actor, object_type='device_candidate', object_id=str(candidate['id']),
-                 action='detect', actor_kind='user' if actor else 'service', after={
+    append_audit(db, farm_id, actor, 'device_candidate', candidate['id'], 'detect', after={
         key: candidate[key] for key in ('hardware_id', 'transport', 'source', 'firmware_version', 'interval_seconds')
-    }))
+    })
 
 
 def register_detection(db, farm_id, detection, actor=None):

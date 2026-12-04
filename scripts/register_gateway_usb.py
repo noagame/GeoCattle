@@ -17,11 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from scripts.register_collar_usb import api_error, capture_farms, connected_usb, remember_farm
-from adapters.lora_usb import load_env
+from adapters.private_config import PROTOTYPE_WEB_PORT, prototype_url, read as load_env
 from adapters.receiver_profiles import MODES, T3_PRODUCTS, load_profile
 from adapters.serial_receiver import ReceiverSelectionError, choose_receiver
 
-BASE = 'http://127.0.0.1:8084'
+BASE = prototype_url()
 API = BASE + '/api/v1'
 ENDPOINT = '/v3/gateway-candidates'
 MAX_LINE = 1024
@@ -199,7 +199,7 @@ def main(argv=None):
     csrf = None
     try:
         if request_json(opener, '/health').get('environment') != 'development':
-            raise ValueError('El asistente USB requiere el prototipo de desarrollo en localhost:8084.')
+            raise ValueError(f'El asistente USB requiere el prototipo de desarrollo en localhost:{PROTOTYPE_WEB_PORT}.')
         private = load_env(args.env_file) if args.env_file.is_file() else {}
         key = private.get('INGEST_KEY') or os.environ.get('INGEST_KEY')
         if not key:

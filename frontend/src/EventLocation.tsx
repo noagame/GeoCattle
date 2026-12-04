@@ -1,7 +1,8 @@
 import type { CattleEvent } from './types';
 import { age, date } from './api';
 import { MapPin } from 'lucide-react';
-import { CattleMap, mapFocusHash } from './Map';
+import { CattleMap } from './Map';
+import { navigateTo } from './useRoute';
 import { Detail } from './ui';
 
 // Coordenadas seleccionables: abren el panel general con el mapa centrado en esa posición registrada.
@@ -9,7 +10,7 @@ export function PositionLink({ latitude, longitude, label, observedAt, onNavigat
   latitude: number; longitude: number; label: string; observedAt?: string | null; onNavigate?: () => void;
 }) {
   return <button type="button" className="position-link" title="Ver esta posición en el mapa del predio"
-    onClick={() => { onNavigate?.(); location.hash = mapFocusHash({ latitude, longitude, label, observed_at: observedAt }); }}>
+    onClick={() => { onNavigate?.(); navigateTo({ page: 'overview', focus: { latitude, longitude, label, observed_at: observedAt } }); }}>
     <MapPin size={15} aria-hidden="true" /><span>{latitude.toFixed(6)}, {longitude.toFixed(6)}</span><small>Ver en el mapa</small>
   </button>;
 }

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from adapters.lora_json import decode_json
-from adapters.lora_usb import load_env
+from adapters.private_config import prototype_url, read as load_env
 from adapters.receiver_profiles import MODES, load_profile
 from adapters.serial_receiver import ReceiverSelectionError, choose_receiver, enumerate_ports
 
@@ -209,7 +209,7 @@ def main(argv=None):
     parser.add_argument('--env-file', type=Path, default=ROOT / '.env.academic')
     parser.add_argument('--farm-id', type=UUID, help='UUID del predio físico')
     args = parser.parse_args(argv)
-    base = 'http://127.0.0.1:8084'
+    base = prototype_url()
     opener = build_opener(ProxyHandler({}))
     try:
         private = load_env(args.env_file) if args.env_file.is_file() else {}

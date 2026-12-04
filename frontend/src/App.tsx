@@ -1,10 +1,10 @@
 import { HardwarePage } from './HardwarePage';
 import { useEffect, useRef, useState, lazy, Suspense, type FormEvent } from 'react';
-import { Activity, ArrowRight, Bell, Building2, Check, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Fence, FileHeart, FileSpreadsheet, Inbox, LayoutDashboard, LogOut, MapPin, Menu, Radio, RefreshCw, Search, Settings, Settings2, ShieldCheck, Sprout, Users, Wifi, WifiOff, X, type LucideIcon } from 'lucide-react';
-import { api, ApiError, age, date, message, setSession, useData, write } from './api';
+import { Activity, ArrowRight, Bell, Building2, Check, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Fence, FileHeart, FileSpreadsheet, Inbox, LayoutDashboard, LogOut, MapPin, Menu, Radio, RefreshCw, Search, Settings, Settings2, ShieldCheck, Sprout, Users, WifiOff, X, type LucideIcon } from 'lucide-react';
+import { age, date, FarmDataContext, message, useData } from './api';
 import type { Animal, List, Geofence, Overview, Session } from './types';
 import { Badge, Empty, ErrorNotice, Loading, Panel, PanelTitle, PageTitle, eventLabels } from './ui';
-import { CattleMap, type MapFocus } from './Map';
+import { CattleMap } from './Map';
 import { AnimalsPage, AnimalDetail, AnimalForm } from './PagesAnimals';
 import { DevicesPage, GeofencesPage, SettingsPage } from './PagesManagement';
 import { EventsPage, OperationsPage } from './PagesEvents';
@@ -12,12 +12,14 @@ import { FarmSelector } from './FarmSelector';
 import { PasswordInput } from './PasswordInput';
 import { FieldOnlyNotice, MirrorBanner, MirrorContext, MirrorSubmissions, useMirrorInfo } from './MirrorMode';
 import { canWrite, supportReplicaMessage } from './mirror';
-
-
-
+import { allowedPages, type AccessPage } from './access';
+import { type MapFocus, type RouteTarget } from './route';
+import { navigateTo, useRoute } from './useRoute';
+import { useSession, type MfaChallenge } from './session';
+import { usePendingDeviceCandidates } from './DeviceCandidates';
 import { AuthenticatorEnrollment, EnrolPage, ProfilePage, ResetPasswordPage } from './V3Account';
 import { roleLabels } from './v3types';
-import type { ActivityCounts, DeviceCandidate, Gateway } from './v3types';
+import type { ActivityCounts, Gateway } from './v3types';
 
 const AdminDashboard = lazy(() => import('./V3Admin').then(module => ({ default: module.AdminDashboard })));
 const AdminOwners = lazy(() => import('./V3Admin').then(module => ({ default: module.AdminOwners })));
@@ -33,8 +35,7 @@ const AnimalReportsPage = lazy(() => import('./V3Reports').then(module => ({ def
 const OwnerExports = lazy(() => import('./OwnerExports'));
 const SupportPage = lazy(() => import('./V3Support').then(module => ({ default: module.SupportPage })));
 
-type Page = 'hardware' | 'overview' | 'animals' | 'devices' | 'geofences' | 'events' | 'operations' | 'settings' | 'admin' | 'owners' | 'users' | 'farms' | 'team' | 'changes' | 'health' | 'reports' | 'export' | 'gateways' | 'profile' | 'notices' | 'audit' | 'support' | 'support-admin' | 'submissions';
-type Destination = Page | 'health?drafts';
+type Page = AccessPage;
 export type Notify = (message: string) => void;
 const allNavigation = [
   { id: 'hardware' as Page, title: 'Recepción de collares', icon: Radio },
@@ -132,16 +133,18 @@ function SidebarNavigation({ navigation, activePage, navigate }: {
 function Brand({ light = false }: { light?: boolean }) {
   return <div className={`brand ${light ? 'brand-light' : ''}`}><div className="brand-icon"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M8 15 5 8l8 4M28 15l3-7-8 4M11 12c2-3 12-3 14 0l3 10-6 9h-8l-6-9 3-10Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" /><path d="M14 22h8M14 18h.01M22 18h.01M17 27h2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg></div><span>GeoCattle<small>INTELIGENCIA PREDIAL</small></span></div>;
 }
-type MfaChallenge = { mfa_required: true; challenge_token: string; setup_required: boolean; secret?: string; otpauth_uri?: string };
-function Login({ onLogin, initialError, initialNotice = '' }: { onLogin: (session: Session) => void; initialError: string; initialNotice?: string }) {
+function Login({ login, onLogin, initialError, initialNotice = '' }: {
+  login: ReturnType<typeof useSession>['login']; onLogin: (session: Session) => void; initialError: string; initialNotice?: string;
+}) {
   const [username, setUsername] = useState(''); const [password, setPassword] = useState(''); const [code, setCode] = useState(''); const [challenge, setChallenge] = useState<MfaChallenge | null>(null);
   const [usingRecovery, setUsingRecovery] = useState(false); const [recoveryCode, setRecoveryCode] = useState('');
   const [error, setError] = useState(initialError); const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
-      const result = usingRecovery ? await write<Session>('/auth/mfa/recovery-login', { username, password, recovery_code: recoveryCode }) : challenge ? await write<Session>('/auth/mfa/verify', { challenge_token: challenge.challenge_token, code }) : await write<Session | MfaChallenge>('/auth/login', { username, password });
-      if ('mfa_required' in result) { setChallenge(result); setPassword(''); } else { setPassword(''); setCode(''); setRecoveryCode(''); setSession(result); onLogin(result); }
+      const result = await login(usingRecovery ? { username, password, recovery_code: recoveryCode }
+        : challenge ? { challenge_token: challenge.challenge_token, code } : { username, password });
+      if ('mfa_required' in result) { setChallenge(result); setPassword(''); } else { setPassword(''); setCode(''); setRecoveryCode(''); onLogin(result); }
     } catch (err) { setError(message(err)); } finally { setBusy(false); }
   }
   function chooseRecovery() { setUsingRecovery(value => !value); setChallenge(null); setCode(''); setRecoveryCode(''); setError(''); }
@@ -157,55 +160,34 @@ function Login({ onLogin, initialError, initialNotice = '' }: { onLogin: (sessio
       <div className="login-help"><CircleHelp size={18} /><p>El acceso de trabajadores y veterinarios se habilita mediante una invitación del dueño. Cada persona utiliza su cuenta.</p></div></div><span className="login-bottom">GeoCattle · Supervisión predial local</span></main>
   </div>;
 }
-function readPublicToken(kind: 'enrol' | 'reset') {
-  const fragment = location.hash.slice(1);
-  if (fragment.startsWith(`${kind}?`)) return new URLSearchParams(fragment.slice(kind.length + 1)).get('token') ?? '';
-  if (fragment.startsWith(`${kind}=`)) { try { return decodeURIComponent(fragment.slice(kind.length + 1)); } catch { return ''; } }
-  return '';
-}
 export default function App() {
-  const [session, updateSession] = useState<Session | null>(null); const [checking, setChecking] = useState(true); const [authError, setAuthError] = useState(''); const [authNotice, setAuthNotice] = useState('');
-  const [route, setRoute] = useState(() => location.hash.slice(1)); const [enrolToken, setEnrolToken] = useState(() => readPublicToken('enrol')); const [resetToken, setResetToken] = useState(() => readPublicToken('reset'));
-  const [pageName, routeParams] = route.split('?', 2);
-  const page = allNavigation.find(nav => nav.id === pageName)?.id ?? 'overview';
-  const requestId = new URLSearchParams(routeParams).get('request');
-  const reportAnimal = new URLSearchParams(routeParams).get('animal') ?? '';
-  const mapFocus = readMapFocus(routeParams);
-  const devicesParams = new URLSearchParams(routeParams);
-  const usbHardware = devicesParams.get('usb_collar') ?? '';
-  const usbInterval = Number(devicesParams.get('interval'));
-  const usbCollar = /^[A-Za-z0-9_-]{1,16}$/.test(usbHardware) && Number.isInteger(usbInterval) &&
-    usbInterval >= 30 && usbInterval <= 86400
-    ? { hardware_id: usbHardware, interval_seconds: usbInterval }
-    : undefined;
-  const [mobileMenu, setMobileMenu] = useState(false); const [connected, setConnected] = useState(true); const [contextBusy, setContextBusy] = useState(false); const [contextError, setContextError] = useState(''); const [search, setSearch] = useState(''); const [toast, setToast] = useState('');
+  const [toast, setToast] = useState('');
+  const auth = useSession(setToast);
+  const mirror = useMirrorInfo(auth.session?.user.id);
+  return <FarmDataContext.Provider value={auth.cache}>
+    <AppScreens auth={auth} mirror={mirror} toast={toast} setToast={setToast} />
+  </FarmDataContext.Provider>;
+}
+
+function AppScreens({ auth, mirror, toast, setToast }: {
+  auth: ReturnType<typeof useSession>; mirror: ReturnType<typeof useMirrorInfo>; toast: string; setToast: Notify;
+}) {
+  const { session, checking, connected, authError, authNotice, contextBusy, contextError } = auth;
+  const { fragment, pageName, page, requestId, reportAnimal, mapFocus, usbCollar, enrolToken, resetToken, showDrafts, changeEmail } = useRoute();
+  const [mobileMenu, setMobileMenu] = useState(false); const [search, setSearch] = useState('');
   const admin = session?.user.role === 'admin'; const hasFarm = !!session?.user.farm_id;
   const role = session?.user.role; const owner = role === 'owner' || admin; const worker = role === 'worker' || role === 'operator';
-  const mirror = useMirrorInfo(session?.user.id);
   const mode = mirror.data?.mode;
   const replica = mode === 'replica';
   const farmWrite = canWrite(mode, role, 'farm');
   const hardwareWrite = canWrite(mode, role, 'hardware');
   const canReview = owner && canWrite(mode, role, 'decision');
-  const overview = useData<Overview>(session && hasFarm ? '/dashboard' : null, session && hasFarm ? 30000 : 0, session?.user.farm_id ?? '');
-  const activity = useData<ActivityCounts>(session ? '/v3/activity-counts' : null, 30000,
-    `${session?.user.id ?? ''}:${session?.user.farm_id ?? ''}`);
+  const overview = useData<Overview>(session && hasFarm ? '/dashboard' : null, 30000);
+  const activity = useData<ActivityCounts>(session ? '/v3/activity-counts' : null, 30000);
   const unreadNotices = activity.data?.unread_notices ?? 0;
-  const candidates = useData<{ items: DeviceCandidate[] }>(session && hasFarm && owner && hardwareWrite ? '/v3/device-candidates?status=pending' : null, 30000,
-    session?.user.farm_id ?? '');
+  const candidates = usePendingDeviceCandidates(hasFarm && owner && hardwareWrite);
   const pendingCandidatesCount = candidates.data?.items?.length ?? 0;
-  const allowed = new Set<Page>(['profile', 'support']);
-  if (replica && canWrite(mode, role, 'support_request')) allowed.add('submissions');
-  if (hasFarm) allowed.add('notices');
-  if (admin) ['admin', 'owners', 'users', 'audit', 'farms'].forEach(p => allowed.add(p as Page));
-  if (admin && !hasFarm) allowed.add('support-admin');
-  if (role === 'owner') allowed.add('farms');
-  if (hasFarm) {
-    ['overview', 'animals', 'events'].forEach(p => allowed.add(p as Page));
-    if (role !== 'viewer') { allowed.add('health'); allowed.add('reports'); }
-    if (owner) ['hardware', 'devices', 'gateways', 'geofences', 'team', 'changes', 'operations', 'settings', 'audit', 'export'].forEach(p => allowed.add(p as Page));
-    if (worker || role === 'veterinarian') allowed.add('changes');
-  }
+  const allowed: Set<Page> = session ? allowedPages(session.user, { submissions: replica && canWrite(mode, role, 'support_request') }) : new Set<Page>();
   const navigation: NavigationItem[] = allNavigation.filter(item => allowed.has(item.id)).map(item => {
     if (item.id === 'changes') return {
       ...item, title: owner ? item.title : worker ? 'Mis reportes y solicitudes' : 'Mis registros',
@@ -221,25 +203,16 @@ export default function App() {
     return item;
   });
   const defaultPage: Page = admin ? 'admin' : hasFarm ? 'overview' : role === 'owner' ? 'farms' : 'profile'; const activePage = allowed.has(page) ? page : defaultPage;
-  const refreshSession = () => api<Session>('/auth/me').then(result => { setSession(result); updateSession(result); }).catch(err => setToast(message(err)));
-  useEffect(() => {
-    let alive = true;
-    api<Session>('/auth/me').then(result => { if (alive) { setSession(result); updateSession(result); } }).catch(err => { if (alive && (!(err instanceof ApiError) || err.status !== 401)) setAuthError(message(err)); }).finally(() => { if (alive) setChecking(false); });
-    const expired = () => { setSession(null); updateSession(null); setAuthError('La sesión ha caducado. Ingresa nuevamente.'); setAuthNotice(''); setToast(''); };
-    const connectivity = (event: Event) => setConnected((event as CustomEvent<boolean>).detail);
-    const readRoute = () => { setRoute(location.hash.slice(1)); setEnrolToken(readPublicToken('enrol')); setResetToken(readPublicToken('reset')); };
-    const queued = (event: Event) => setToast((event as CustomEvent<string>).detail);
-    window.addEventListener('session-expired', expired); window.addEventListener('api-connectivity', connectivity); window.addEventListener('hashchange', readRoute); window.addEventListener('mirror-queued', queued);
-    return () => { alive = false; window.removeEventListener('session-expired', expired); window.removeEventListener('api-connectivity', connectivity); window.removeEventListener('hashchange', readRoute); window.removeEventListener('mirror-queued', queued); };
-  }, []);
-  useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(''), 6000); return () => clearTimeout(timeout); }, [toast]);
-  function navigate(next: Destination) { location.hash = next; setRoute(next); setMobileMenu(false); }
-  async function switchFarm(farmId: string, next: Destination = 'overview') { if ((!farmId && !admin) || farmId === (session?.user.farm_id ?? '')) return; setContextBusy(true); setContextError(''); try { const result = await write<Session>('/auth/context', { farm_id: farmId || null }); setSession(result); updateSession(result); setSearch(''); navigate(next); } catch (err) { setContextError(message(err)); } finally { setContextBusy(false); } }
-  async function logout() { try { await api('/auth/logout', { method: 'POST' }); setSession(null); updateSession(null); setMobileMenu(false); setAuthError(''); setToast(''); } catch (err) { setToast(message(err)); } }
+  useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(''), 6000); return () => clearTimeout(timeout); }, [toast, setToast]);
+  function navigate(next: RouteTarget) { navigateTo(next); setMobileMenu(false); }
+  async function switchFarm(farmId: string, next: RouteTarget = 'overview') {
+    if (await auth.switchFarm(farmId)) { setSearch(''); navigate(next); }
+  }
+  async function logout() { if (await auth.logout()) setMobileMenu(false); }
   if (checking) return <div className="app-start"><Brand /><Loading label="Conectando con GeoCattle…" /></div>;
-  if (resetToken) return <ResetPasswordPage token={resetToken} onBack={() => { setSession(null); updateSession(null); setAuthError(''); setAuthNotice(''); location.hash = ''; setResetToken(''); }} />;
-  if (enrolToken) return <EnrolPage token={enrolToken} onBack={() => { location.hash = ''; setEnrolToken(''); }} />;
-  if (!session) return <Login onLogin={result => { updateSession(result); setAuthNotice(''); setAuthError(''); if (!pageName) navigate(result.user.role === 'admin' ? 'admin' : 'overview'); }} initialError={authError} initialNotice={authNotice} />;
+  if (resetToken) return <ResetPasswordPage token={resetToken} onBack={() => { auth.clearSession(); navigateTo(''); }} />;
+  if (enrolToken) return <EnrolPage token={enrolToken} onBack={() => navigateTo('')} />;
+  if (!session) return <Login login={auth.login} onLogin={result => { if (!pageName) navigate(result.user.role === 'admin' ? 'admin' : 'overview'); }} initialError={authError} initialNotice={authNotice} />;
   const farmName = session.user.farms?.find(f => f.id === session.user.farm_id)?.name ?? overview.data?.farm.name ?? 'Selecciona un predio';
   const connectionText = !connected ? 'Conexión interrumpida'
     : replica ? 'Conectado al servidor web' : mode ? 'Red local' : 'Servidor conectado';
@@ -291,14 +264,15 @@ export default function App() {
         {replica && (['hardware', 'devices', 'gateways', 'profile', 'farms', 'team', 'settings', 'geofences', 'animals', 'events', 'operations'].includes(activePage) || (activePage === 'changes' && !admin && role !== 'veterinarian')) && <FieldOnlyNotice />}
         {replica && activePage === 'support' && <FieldOnlyNotice message={supportReplicaMessage} />}
         {activePage === 'submissions' && <MirrorSubmissions user={session.user} onOpenDrafts={farmId => {
-          if (farmId === session.user.farm_id) navigate('health?drafts');
-          else void switchFarm(farmId, 'health?drafts');
+          const drafts = { page: 'health', drafts: true } as const;
+          if (farmId === session.user.farm_id) navigate(drafts);
+          else void switchFarm(farmId, drafts);
         }} />}
         {activePage === 'admin' && <AdminDashboard />}{activePage === 'owners' && <AdminOwners notify={setToast} />}{activePage === 'users' && <AdminUsers notify={setToast} />}
         {activePage === 'overview' && <><div className="v3-role-heading"><div><span className="eyebrow">{roleLabels[role ?? '']}</span><p>{replica ? role === 'veterinarian' ? 'Los cambios de ficha y salud se envían al PC del campo para revisión del dueño.' : 'Consulta los datos recibidos del PC del campo.' : role === 'veterinarian' ? 'Las fichas técnicas y sanitarias se aplican directamente y conservan tu autoría.' : worker ? 'Reporta cambios del predio y consulta la decisión del dueño.' : role === 'viewer' ? 'Consulta el mapa y el monitoreo del predio con tu acceso de lectura.' : 'Gestiona el predio, el equipo y las decisiones de tu rebaño.'}</p></div><div className="v3-inline-actions">{role !== 'viewer' && <button className="button secondary small" onClick={() => navigate('health')}><FileHeart size={16} />{worker ? 'Consultar fichas' : 'Fichas y agenda'}</button>}{worker && farmWrite && <button className="button primary small" onClick={() => navigate('changes')}>Registrar reporte</button>}{canReview && <button className="button primary small" onClick={() => navigate('changes')}>Revisar aprobaciones</button>}</div></div><OverviewPage overview={overview} canWrite={owner && farmWrite} notify={setToast} navigate={navigate} focus={mapFocus} /></>}
-        {activePage === 'farms' && <FarmsPage admin={admin} notify={setToast} onUpdated={refreshSession} />}
+        {activePage === 'farms' && <FarmsPage admin={admin} notify={setToast} onUpdated={auth.refreshSession} />}
         {activePage === 'animals' && <AnimalsPage search={search} setSearch={setSearch} canWrite={owner && farmWrite} notify={setToast} onChanged={overview.reload} />}
-        {activePage === 'health' && <HealthPage worker={worker} showDrafts={new URLSearchParams(routeParams).has('drafts')} actorId={session.user.id} notify={setToast} />}
+        {activePage === 'health' && <HealthPage worker={worker} showDrafts={showDrafts} actorId={session.user.id} notify={setToast} />}
         {activePage === 'reports' && <AnimalReportsPage key={`${session.user.farm_id}:${reportAnimal}`} initialAnimal={reportAnimal} canSeeIndicators={owner} />}
         {activePage === 'export' && <OwnerExports key={session.user.farm_id} />}
         {activePage === 'changes' && <ChangesPage key={requestId ?? 'list'} worker={worker} canReview={owner} requestId={requestId} notify={setToast} onChange={activity.reload} />}
@@ -306,27 +280,18 @@ export default function App() {
         {activePage === 'gateways' && <GatewaysPage key={session.user.farm_id} notify={setToast} canManage={owner && hardwareWrite} canDetect={owner && hardwareWrite && !!overview.data && overview.data.farm.environment !== 'simulation'} />}
         {activePage === 'hardware' && <HardwarePage farmId={session.user.farm_id ?? ''} />}
         {activePage === 'devices' && <DevicesPage key={session.user.farm_id} canWrite={owner && hardwareWrite} notify={setToast}
-          usbCollar={usbCollar} clearUsbCollar={() => navigate('devices')}
-          onCandidatesChange={candidates.reload} onInventoryChange={overview.reload} />}
+          usbCollar={usbCollar} clearUsbCollar={() => navigate('devices')} onInventoryChange={overview.reload} />}
         {activePage === 'geofences' && <GeofencesPage canWrite={owner && farmWrite} notify={setToast} />}
         {activePage === 'events' && <EventsPage canWrite={role !== 'viewer' && farmWrite} canConfigure={owner && farmWrite} simulation={overview.data?.farm.environment === 'simulation'} farmName={farmName} notify={setToast} />}
         {activePage === 'operations' && <OperationsPage canWrite={owner && farmWrite} canAudit={owner} notify={setToast} simulation={overview.data?.farm.environment === 'simulation'} onChange={overview.reload} />}
         {activePage === 'settings' && <SettingsPage canWrite={owner && farmWrite} notify={setToast} simulation={overview.data?.farm.environment === 'simulation'} farmName={farmName} />}
         {activePage === 'audit' && <AuditPage global={admin} />}
         {activePage === 'notices' && <UserNotifications notify={setToast} onChange={activity.reload} />}
-        {(activePage === 'support' || activePage === 'support-admin') && <SupportPage key={route} admin={activePage === 'support-admin'} notify={setToast} onChange={activity.reload} />}
-        {activePage === 'profile' && <ProfilePage notify={setToast} mfaEnabled={session.user.mfa_enabled} onUpdated={refreshSession} onSignedOut={(notice = 'Contraseña actualizada. Inicia sesión con tu nueva clave.') => { setSession(null); updateSession(null); setAuthError(''); setAuthNotice(notice); location.hash = ''; }} />}
+        {(activePage === 'support' || activePage === 'support-admin') && <SupportPage key={fragment} admin={activePage === 'support-admin'} changeEmail={changeEmail} notify={setToast} onChange={activity.reload} />}
+        {activePage === 'profile' && <ProfilePage notify={setToast} mfaEnabled={session.user.mfa_enabled} onUpdated={auth.refreshSession} onSession={auth.acceptSession} onSignedOut={(notice = 'Contraseña actualizada. Inicia sesión con tu nueva clave.') => { auth.clearSession(notice); navigateTo(''); }} />}
       </div></Suspense>}</main><footer className="app-footer"><span>GeoCattle <span>·</span> {roleLabels[role ?? '']}</span><span><span className={`connection-dot ${connected ? 'green' : 'red'}`} />{connectionText}<span className="footer-separator">|</span>Hora de Chile</span></footer>
     </div>{toast && <div className="toast" role="status"><Check size={18} /><span>{toast}</span><button className="icon-button" aria-label="Cerrar aviso" onClick={() => setToast('')}><X size={16} /></button></div>}
   </div></MirrorContext.Provider>;
-}
-// `#overview?lat=…&lng=…&label=…&at=…` abre el panel con el mapa centrado en una posición registrada (por ejemplo, de una alerta).
-function readMapFocus(params = ''): MapFocus | null {
-  const query = new URLSearchParams(params);
-  const latitude = Number(query.get('lat')), longitude = Number(query.get('lng'));
-  if (!query.has('lat') || !query.has('lng') || !Number.isFinite(latitude) || !Number.isFinite(longitude)
-      || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
-  return { latitude, longitude, label: (query.get('label') || 'Posición seleccionada').slice(0, 120), observed_at: query.get('at') };
 }
 function OverviewPage({ overview, canWrite, notify, navigate, focus }: { overview: ReturnType<typeof useData<Overview>>; canWrite: boolean; notify: Notify; navigate: (page: Page) => void; focus: MapFocus | null }) {
   const mapRef = useRef<HTMLDivElement>(null);

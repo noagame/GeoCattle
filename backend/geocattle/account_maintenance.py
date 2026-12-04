@@ -1,6 +1,5 @@
 """Mantenimiento local de cuentas. Este módulo no tiene punto de entrada HTTP."""
 import argparse
-from uuid import uuid4
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -8,7 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 def reset_totp(db, email, environment):
     from .models import User
-    from .v3_security import execute, retire_mfa_access, rows
+    from .audit_log import record
+    from .v3_security import retire_mfa_access, rows
 
     identities = rows(db, """SELECT u.id FROM users u WHERE u.active
         AND coalesce(u.email,lower(u.username))=:email
@@ -20,10 +20,8 @@ def reset_totp(db, email, environment):
     user_id = identities[0]['id']
     db.get(User, user_id).mfa_enrollment_required = True
     retire_mfa_access(db, user_id)
-    execute(db, """INSERT INTO audit_log(id,actor_kind,object_type,object_id,action,at,after)
-        VALUES(:i,'service','security',:u,'mfa_reset_console',now(),
-            jsonb_build_object('actor','sistema/consola','all_sessions_revoked',true,'enrollment_required',true))""",
-        i=uuid4(), u=str(user_id))
+    record(db, farm_id=None, actor_id=None, object_type='security', object_id=user_id, action='mfa_reset_console',
+           after={'actor': 'sistema/consola', 'all_sessions_revoked': True, 'enrollment_required': True})
 
 
 def main():

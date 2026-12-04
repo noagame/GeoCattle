@@ -9,8 +9,9 @@ from .db import get_db
 from .device_candidates import capture_farm
 from .gateway_detection import allocate_node, candidate_json, check_gateway_eui, lock_gateway_farm, register_usb_gateway
 from .models import utcnow
-from .security import current_user, owner, service_auth
-from .v3_api import Strict, farm_scope, gateway_record, insert_gateway
+from .farm_access import ensure, farm_scope, owner
+from .security import current_user, service_auth
+from .v3_api import Strict, gateway_record, insert_gateway
 from .v3_security import audit, one, rows
 
 router = APIRouter(prefix='/api/v1/v3/gateway-candidates', tags=['Gateway candidates'])
@@ -61,7 +62,7 @@ def detect_candidate(body: GatewayUsbIn, request: Request,
     if 'X-Ingest-Key' in request.headers:
         service_auth(request)
     else:
-        actor = owner(current_user(request, db))
+        actor = ensure(current_user(request, db), 'farm.manage')
         farm_id = farm_scope(actor)
     return candidate_json(register_usb_gateway(db, capture_farm(db, farm_id), body, utcnow(), actor.id if actor else None))
 

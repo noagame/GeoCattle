@@ -24,7 +24,7 @@ def main():
         if '=' in line and not line.lstrip().startswith('#'):
             key, value = line.split('=', 1)
             values[key.strip()] = value.strip()
-    env = {**os.environ, **values, 'PYTHONPATH': str(root / 'backend'), 'PYTHONUTF8': '1'}
+    env = {**os.environ, **values, 'PYTHONPATH': os.pathsep.join((str(root / 'backend'), str(root))), 'PYTHONUTF8': '1'}
     if args.command == 'mfa-reset':
         try:
             port = int(values['DB_PORT'])

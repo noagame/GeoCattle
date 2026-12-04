@@ -13,6 +13,7 @@ GeoCattle supervisa ganado por predio. Integra gestión bovina y sanitaria, mapa
 | Esquema | `database/migrations/`. `backend/geocattle/migrate.py` aplica los SQL en orden y registra cada migración. |
 | Captura | `adapters/` contiene lectores, parsers y cola de entrega. `scripts/start_capture.py` inicia la captura en el anfitrión. |
 | Arranque | `Abrir-GeoCattle.cmd` inicia el prototipo nativo en Windows. `Abrir-GeoCattle-LAN.cmd` añade acceso HTTPS por la red local. `Abrir-GeoCattle.sh` inicia desarrollo en Linux mediante Docker Compose. |
+| Vocabulario | [GLOSSARY.md](GLOSSARY.md) nombra los módulos centrales: Acceso al predio (`farm_access.py`), Política del espejo (`mirror_policy.py`), Lectura de collar (`adapters/collar_reading.py`), los plazos de `collar_rules.py`, Registro de auditoría (`audit_log.py`), Período del predio (`farm_period.py`), Registro diario (`farm_telemetry.py`), Configuración privada (`adapters/private_config.py`), Cola de entrega (`adapters/delivery_queue.py`), Solicitud de cambio (`change_requests.py`) y, en la web, `session.ts`, `route.ts` y `farmData.ts`. |
 | Pruebas | `backend/tests/`, `frontend/tests/` y `qa/`. Los comandos de CI están en [validacion.yml](.github/workflows/validacion.yml). |
 
 ## Contratos que se deben preservar

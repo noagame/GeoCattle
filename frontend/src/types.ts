@@ -1,5 +1,8 @@
 export type AnimalStatus = 'normal' | 'warning' | 'critical' | 'unknown';
-export type User = { id: string; username: string; role: 'admin' | 'owner' | 'worker' | 'veterinarian' | 'operator' | 'viewer'; farm_id: string | null; full_name?: string; email?: string; phone?: string | null; mfa_enabled?: boolean; farms?: { id: string; name: string; role: 'admin' | 'owner' | 'worker' | 'veterinarian' }[] };
+export type Capability = 'farm.manage' | 'farm.write' | 'team.manage' | 'team.invite' | 'audit.read' | 'audit.platform'
+  | 'changes.propose' | 'changes.review' | 'changes.apply_direct' | 'changes.track' | 'drafts.use'
+  | 'reports.herd' | 'reports.farm' | 'platform.admin';
+export type User = { id: string; username: string; capabilities?: Capability[]; role: 'admin' | 'owner' | 'worker' | 'veterinarian' | 'operator' | 'viewer'; farm_id: string | null; full_name?: string; email?: string; phone?: string | null; mfa_enabled?: boolean; farms?: { id: string; name: string; role: 'admin' | 'owner' | 'worker' | 'veterinarian' }[] };
 export type Session = { user: User; csrf_token: string };
 export type Telemetry = {
   id: string; device_id: string; animal_id: string | null; session_id: string; seq: number;
@@ -22,7 +25,7 @@ export type Device = {
   id: string; hardware_id: string; dev_eui: string | null; name: string;
   transport: 'academic' | 'lorawan'; enabled: boolean; interval_seconds: number; config_version: number;
   pending_config: { version: number; interval_seconds: number; status: string } | null;
-  animal_id?: string | null; last_received_at?: string | null;
+  animal_id?: string | null; last_received_at?: string | null; offline_after_seconds: number;
   assignment_id: string | null; can_delete: boolean;
 };
 export type UsbCollar = { hardware_id: string; interval_seconds: number };

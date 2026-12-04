@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT))
 
 from fastapi import HTTPException
 from psycopg.conninfo import make_conninfo
@@ -198,8 +199,8 @@ def animal_history(animal: Bovine, index: int, herd: list[Bovine], today: date) 
 def read_configuration(path: Path) -> URL:
     if not path.is_file():
         raise SeedError("No se encontró el archivo privado indicado en --env-file.")
-    private = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8-sig").splitlines()
-                   if "=" in line and not line.lstrip().startswith("#"))
+    from adapters.private_config import read
+    private = read(path)
     required = ("APP_ENV", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "DB_PORT")
     if not all(private.get(key) for key in required):
         raise SeedError("El archivo privado debe definir APP_ENV, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB y DB_PORT.")

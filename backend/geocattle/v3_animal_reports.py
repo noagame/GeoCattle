@@ -8,11 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 
 from .db import get_db
-from .hardware_api import period
+from .farm_period import farm_days
 from .models import Farm, utcnow
 from .report_exports import CsvDelimiter, EXPORT_LIMIT, display_value, export_response
 from .security import current_user
-from .v3_api import farm_scope, scoped
+from .farm_access import ensure, farm_scope, record
 from .v3_farm_indicators import ALERT_LABELS, INDICATORS, MIN_SAMPLES, Report
 
 
@@ -157,23 +157,18 @@ def animal_report(kind: ReportKind, animal_id: UUID | None = None, start: date |
         end: date | None = None, format: Literal['json', 'csv', 'xlsx'] = 'json', delimiter: CsvDelimiter = 'comma',
         grain: Grain = 'day', alert_type: AlertType = 'all',
         user=Depends(current_user), db=Depends(get_db, scope='function')):
-    if user.role not in ('owner', 'admin', 'worker', 'veterinarian'):
-        raise HTTPException(403, 'Tu perfil no tiene acceso a los reportes del rebaño')
-    if kind in INDICATORS and user.role not in ('owner', 'admin'):
-        raise HTTPException(403, 'Los indicadores del predio requieren perfil propietario')
+    ensure(user, 'reports.herd')
+    if kind in INDICATORS:
+        ensure(user, 'reports.farm')
     farm = db.get(Farm, farm_scope(user))
     if animal_id is not None:
         if kind in INDICATORS:
             raise HTTPException(422, 'Los indicadores abarcan todo el predio seleccionado')
-        scoped(db, 'animals', animal_id, user)
+        record(db, 'animals', animal_id, user)
     zone = ZoneInfo(farm.timezone)
     as_of = utcnow()
-    end = end or start or as_of.astimezone(zone).date()
-    start = start or end
-    if end < start or (end - start).days >= 366 or end == date.max:
-        raise HTTPException(422, 'Selecciona un período válido de hasta 366 días')
-    start_at, _ = period(start, farm.timezone)
-    _, end_at = period(end, farm.timezone)
+    span = farm_days(start, end, farm.timezone, now=as_of)
+    start, end, start_at, end_at = span.start, span.end, span.start_at, span.end_at
     report = REPORTS[kind]
     preview = format == 'json'
     projection = 'report.*, count(*) OVER ()' if preview else 'report.*'

@@ -70,7 +70,7 @@ export function CollarInventoryTable({ devices, animals, canWrite, onAssign, onC
           : animals.find(item => item.id === device.animal_id);
         const assigned = Boolean(device.assignment_id || device.animal_id || animal);
         const last = collarTimestamp(device.last_received_at, now);
-        const freshness = last ? (last.seconds <= 3 * device.interval_seconds + 30 ? 'recent' : 'stale') : 'unknown';
+        const freshness = last ? (last.seconds <= device.offline_after_seconds ? 'recent' : 'stale') : 'unknown';
         const state = !device.enabled ? { label: 'Retirado', tone: 'unknown' }
           : !assigned ? { label: 'Sin asignar', tone: 'unknown' }
           : freshness === 'stale' ? { label: 'Sin comunicación', tone: 'warning' }

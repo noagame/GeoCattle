@@ -7,14 +7,14 @@ import { CattleMap, type CollarLocation } from './Map';
 import type { Notify } from './App';
 import { AlertSettingsPanel } from './AlertSettings';
 import { GeofenceForm } from './GeofenceForm';
-import { DeviceCandidatesPanel, UsbCollarDetection } from './DeviceCandidates';
+import { DeviceCandidatesPanel, UsbCollarDetection, usePendingDeviceCandidates } from './DeviceCandidates';
 import { CollarDialog, CollarInventoryTable, CollarLifecycleDialog, type CollarAction } from './CollarLifecycle';
 import type { DeviceCandidate } from './v3types';
 
-export function DevicesPage({ canWrite, notify, usbCollar, clearUsbCollar, onCandidatesChange, onInventoryChange }: {
-  canWrite: boolean; notify: Notify; usbCollar?: UsbCollar; clearUsbCollar: () => void; onCandidatesChange?: () => void; onInventoryChange: () => void;
+export function DevicesPage({ canWrite, notify, usbCollar, clearUsbCollar, onInventoryChange }: {
+  canWrite: boolean; notify: Notify; usbCollar?: UsbCollar; clearUsbCollar: () => void; onInventoryChange: () => void;
 }) {
-  const devices = useData<List<Device>>('/devices', 30000); const animals = useData<List<Animal>>('/animals?limit=100'); const candidates = useData<{ items: DeviceCandidate[] }>(canWrite ? '/v3/device-candidates?status=pending' : null, 30000);
+  const devices = useData<List<Device>>('/devices', 30000); const animals = useData<List<Animal>>('/animals?limit=100'); const candidates = usePendingDeviceCandidates(canWrite);
   const [adding, setAdding] = useState(false); const [assigning, setAssigning] = useState<Device | null>(null); const [configuring, setConfiguring] = useState<Device | null>(null);
   const existingCollar = usbCollar && devices.data?.items.find(d => d.hardware_id === usbCollar.hardware_id);
   const registered = devices.data?.total;
@@ -24,17 +24,14 @@ export function DevicesPage({ canWrite, notify, usbCollar, clearUsbCollar, onCan
   const [lifecycle, setLifecycle] = useState<CollarAction | null>(null);
   function refreshInventory() {
     setLifecycle(null);
-    devices.reload(); animals.reload(); candidates.reload(); onCandidatesChange?.(); onInventoryChange();
-  }
-  function refreshCandidates() {
-    candidates.reload(); onCandidatesChange?.();
+    devices.reload(); animals.reload(); candidates.reload(); onInventoryChange();
   }
   return <>
     <div className="collars-page">
       <PageTitle eyebrow="HARDWARE Y ASOCIACIONES" title="Collares y dispositivos"
         description="Asocia collares, revisa su recepción y consulta la configuración aplicada."
         actions={canWrite && <>
-          <UsbCollarDetection onDetected={setApproving} onCandidatesChange={refreshCandidates} />
+          <UsbCollarDetection onDetected={setApproving} reloadCandidates={candidates.reload} />
           <button type="button" className="button secondary" onClick={() => setAdding(true)}><Plus size={17} />Registrar dispositivo</button>
         </>}
       />
@@ -44,8 +41,7 @@ export function DevicesPage({ canWrite, notify, usbCollar, clearUsbCollar, onCan
         <div><Clock size={19} /><strong>{pendingConfigs ?? '—'}</strong><span>{pendingConfigs === 1 ? 'configuración pendiente' : 'configuraciones pendientes'}</span></div>
       </div>
       {canWrite && <DeviceCandidatesPanel canWrite={canWrite} notify={notify} candidates={candidates}
-        approving={approving} onApprove={setApproving} onApproved={() => { devices.reload(); refreshCandidates(); }}
-        onCandidatesChange={refreshCandidates} />}
+        approving={approving} onApprove={setApproving} onApproved={() => { devices.reload(); candidates.reload(); }} />}
       <Panel className="collar-inventory-panel">
         <PanelTitle title="Inventario de dispositivos" subtitle="El intervalo activo cambia únicamente al recibir confirmación del nodo." />
         <ErrorNotice error={devices.error} retry={devices.reload} />

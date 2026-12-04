@@ -14,18 +14,15 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from adapters.lora_usb import load_env
+from adapters.private_config import PROTOTYPE_WEB_PORT, database_url, read as load_env
 
 
 def environment(migration=False):
     values = load_env(ROOT / '.env.academic')
     user = values['POSTGRES_USER'] if migration else 'geocattle_app'
     password = values['POSTGRES_PASSWORD'] if migration else values['APP_DATABASE_PASSWORD']
-    from sqlalchemy import URL
-    url = URL.create('postgresql+psycopg', username=user, password=password,
-                     host='127.0.0.1', port=int(values['DB_PORT']), database=values['POSTGRES_DB'])
-    env = {**os.environ, **values, 'DATABASE_URL': url.render_as_string(hide_password=False),
-           'PYTHONPATH': str(ROOT / 'backend'), 'PYTHONUTF8': '1',
+    env = {**os.environ, **values, 'DATABASE_URL': database_url(values, user=user, password=password),
+           'PYTHONPATH': os.pathsep.join((str(ROOT / 'backend'), str(ROOT))), 'PYTHONUTF8': '1',
            'TEMP': str(ROOT / '.runtime/tmp'), 'TMP': str(ROOT / '.runtime/tmp'),
            'USB_STATUS_PATH': str(ROOT / '.runtime/capture/status.json')}
     return env
@@ -112,7 +109,7 @@ with SessionLocal() as db:
     exists=db.scalar(select(User).where(User.username==username))
 if not exists:
     bootstrap(username,'Prototipo físico GeoCattle',os.environ['ADMIN_PASSWORD'])
-    Path('.runtime/acceso_prototipo.json').write_text(json.dumps({'url':'http://localhost:8084','usuario':username,'contrasena':os.environ['ADMIN_PASSWORD']},indent=2),encoding='utf-8')
+    Path('.runtime/acceso_prototipo.json').write_text(json.dumps({'url':f'http://localhost:{PROTOTYPE_WEB_PORT}','usuario':username,'contrasena':os.environ['ADMIN_PASSWORD']},indent=2),encoding='utf-8')
 with SessionLocal.begin() as db:
     reconcile_legacy(db)
     user=db.scalar(select(User).where(User.username==username))
@@ -258,7 +255,7 @@ def restart_if_outdated(names, *, reload_configuration=False):
             stopped = True
     if stopped:
         for _ in range(40):
-            if not listening(8084):
+            if not listening(PROTOTYPE_WEB_PORT):
                 break
             time.sleep(0.25)
 
@@ -266,9 +263,9 @@ def restart_if_outdated(names, *, reload_configuration=False):
 def start_app(*, reload_configuration=False):
     restart_if_outdated(('prototype-api', 'prototype-worker'), reload_configuration=reload_configuration)
     env = environment()
-    if not listening(8084):
+    if not listening(PROTOTYPE_WEB_PORT):
         spawn('prototype-api', [sys.executable, '-m', 'uvicorn', 'geocattle.local_app:app',
-                               '--host', '127.0.0.1', '--port', '8084'], env)
+                               '--host', '127.0.0.1', '--port', str(PROTOTYPE_WEB_PORT)], env)
     spawn('prototype-worker', [sys.executable, '-m', 'geocattle.worker'], env)
 
 
@@ -281,7 +278,7 @@ def main():
     os.chdir(ROOT)
     (ROOT / '.runtime/capture').mkdir(parents=True, exist_ok=True)
     if args.action == 'status':
-        print('PostgreSQL:', listening(55434), 'GeoCattle:', listening(8084))
+        print('PostgreSQL:', listening(55434), 'GeoCattle:', listening(PROTOTYPE_WEB_PORT))
         path = ROOT / '.runtime/capture/status.json'
         print(path.read_text() if path.exists() else 'Sin estado del capturador')
         return
@@ -308,7 +305,7 @@ def main():
         else:
             spawn('prototype-usb', [sys.executable, '-u', '-m', 'adapters.lora_usb', '--port', 'auto'], environment())
     if args.action == 'start':
-        print('GeoCattle: http://localhost:8084/#hardware')
+        print(f'GeoCattle: http://localhost:{PROTOTYPE_WEB_PORT}/#hardware')
         print('Acceso privado: .runtime/acceso_prototipo.json')
     if args.stay:
         print('Supervisor activo. Ctrl+C termina el supervisor.', flush=True)

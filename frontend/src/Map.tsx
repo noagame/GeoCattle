@@ -6,16 +6,10 @@ import type { Animal, Geofence, Telemetry } from './types';
 import { age, date } from './api';
 import { Badge } from './ui';
 import type { Gateway } from './v3types';
+import type { MapFocus } from './route';
 import { gatewayStatus, hasGatewayPosition } from './gatewayCoordinates';
 import { useMirror } from './MirrorMode';
 
-export type MapFocus = { latitude: number; longitude: number; label: string; observed_at?: string | null };
-// Enlace al panel general con el mapa centrado en una posición registrada.
-export function mapFocusHash(focus: MapFocus) {
-  const query = new URLSearchParams({ lat: String(focus.latitude), lng: String(focus.longitude), label: focus.label });
-  if (focus.observed_at) query.set('at', focus.observed_at);
-  return `overview?${query}`;
-}
 export type CollarLocation = { hardware_id: string; latitude: number; longitude: number; observed_at: string; stale: boolean };
 export type Point = [number, number]; // Leaflet [latitud, longitud]; GeoJSON usa el orden inverso.
 const statusColors = { normal: '#2c8d65', warning: '#bc821f', critical: '#c1534f', unknown: '#7a8580' };

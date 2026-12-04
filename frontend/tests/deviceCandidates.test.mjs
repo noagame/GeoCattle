@@ -12,7 +12,7 @@ const compiledDir = mkdtempSync(fileURLToPath(new URL('./.collar-render-', impor
 let validateCandidateApproval, DeviceCandidatesPanel, UsbCollarDetection, CollarInventoryTable, FarmSelector;
 
 try {
-  for (const fileName of ['api.ts', 'mirror.ts', 'ui.tsx', 'collarSerial.ts', 'CollarLifecycle.tsx', 'DeviceCandidates.tsx', 'FarmSelector.tsx']) {
+  for (const fileName of ['api.ts', 'farmData.ts', 'mirror.ts', 'ui.tsx', 'collarSerial.ts', 'CollarLifecycle.tsx', 'DeviceCandidates.tsx', 'FarmSelector.tsx']) {
     const source = readFileSync(new URL(`../src/${fileName}`, import.meta.url), 'utf8');
     const { outputText } = ts.transpileModule(source, {
       fileName, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -168,7 +168,6 @@ test('DeviceCandidatesPanel: renders empty state when no pending candidates', ()
         reload: () => {},
       },
       onApproved: () => {},
-      onCandidatesChange: () => {},
     })
   );
 
@@ -191,7 +190,6 @@ test('DeviceCandidatesPanel: renders candidate list with all required fields', (
         reload: () => {},
       },
       onApproved: () => {},
-      onCandidatesChange: () => {},
     })
   );
 
@@ -244,7 +242,6 @@ test('DeviceCandidatesPanel: hides action buttons when canWrite is false', () =>
         reload: () => {},
       },
       onApproved: () => {},
-      onCandidatesChange: () => {},
     })
   );
 
@@ -263,7 +260,7 @@ test('UsbCollarDetection: exposes a primary USB action before showing its instru
 const inventoryNow = Date.parse('2026-11-22T10:33:00Z');
 const inventoryDevice = {
   id: 'test-1', name: 'Collar norte', hardware_id: 'COLLAR-01', transport: 'academic', enabled: true,
-  interval_seconds: 45, config_version: 1, pending_config: null, animal_id: 'animal-1', assignment_id: 'assignment-1',
+  interval_seconds: 45, offline_after_seconds: 165, config_version: 1, pending_config: null, animal_id: 'animal-1', assignment_id: 'assignment-1',
   can_delete: false, last_received_at: new Date(inventoryNow - 165_000).toISOString(),
 };
 

@@ -3,6 +3,9 @@ from datetime import timedelta
 from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import and_, func, or_, select, text
+from .collar_rules import (activity_average, escape_count_after_gap, freshness, is_offline, is_recent,  # noqa: F401
+                           low_activity_alert, offline_after, proximity_alert, rule_position, temperature_alert)
+from .audit_log import append_audit  # noqa: F401  (punto de importación histórico)
 from .demo_farm import DEMO_FARM_ID
 from .device_candidates import capture_farm, candidate_receipt, detect_radio_candidate, lock_device_identity
 from .gateway_detection import observe_bus_gateway
@@ -10,57 +13,6 @@ from .models import *
 from .settings import settings
 from .schemas import TelemetryIn
 from .v3_receptions import persist_receptions
-
-def append_audit(db,farm_id,actor,kind,obj,action,before=None,after=None):
-    """ 
-    Registra una traza de auditoría transaccional para trazabilidad del sistema.
-    Args:
-        db: Sesión activa de SQLAlchemy.
-        farm_id: Identificador de predio.
-        actor: Identificador de usuario.
-        kind: tipo de entidad afectada.
-        obj: Identificador o instancia del objeto auditado.
-        action: Acción realizada ('opened', 'resolved', 'applied').
-        before: Estado previo de la entidad,
-        after: Estado posterior de la entidad.
-    """
-    db.add(Audit(farm_id=farm_id,actor_id=actor,object_type=kind,object_id=str(obj),action=action,before=before,after=after))
-
-def rule_position(outside_count, valid, inside):
-    """
-    Evalúa la máquina de estados georreferenciados para la regla de escape de animales.
-
-    Implementa la política de validación de doble posición consecutiva fuera del perímetro
-
-    Args:
-        outside_count: Conteo actual de lecturas continuas fuera del geocercado.
-        valid: Indicador de validez de la señal GNSS
-        inside: Booleano que indica si el punto se encuentra dentro de la geocerca.
-    Returns:
-        Tuple contenido:
-            - Nuevo conteo acumulado de posiciones exteriores.
-            - Estado de la posición ('unknown', 'inside', 'pending', 'outside').
-            - Evidencia de regla cumplida (True/False o None si no aplica).
-    """
-    if not valid: 
-        return 0,"unknown",None
-    if inside: 
-        return 0,"inside",False
-        
-    count = outside_count+1
-    return count,"outside" if count>=2 else "pending",True if count>=2 else None
-
-
-def temperature_alert(value, threshold):
-    return None if value is None or threshold is None else value>=threshold
-
-def low_activity_alert(average, threshold):
-    return None if average is None or threshold is None else average<threshold
-
-def freshness(observed_at,received_at,interval,now):
-    position="unknown" if observed_at is None else ("fresh" if (now-observed_at).total_seconds()<=2*interval+30 else "stale")
-    communication="unknown" if received_at is None else ("recent" if (now-received_at).total_seconds()<=3*interval+30 else "absent")
-    return position,communication
 
 def resolve_assignment_events(db,assignment,actor_id=None,at=None):
     """Cierra el contexto de monitoreo anterior sin modificar la evidencia de sensor asociada."""
@@ -197,7 +149,7 @@ def ingest(db,payload:TelemetryIn,received_at=None,*,detect_candidates=False,cap
         observe_bus_gateway(db, farm.id, payload, now, row)
     persist_receptions(db,row,payload.receptions,now)
     newer=device.last_observed_at is None or row.observed_at>device.last_observed_at
-    recent=(now-row.observed_at).total_seconds()<=2*device.interval_seconds+30
+    recent=is_recent(row.observed_at,now,device.interval_seconds)
     # Un paquete tardío o duplicado no puede rejuvenecer la comunicación efectiva.
     if newer:
         device.last_observed_at=row.observed_at
@@ -225,8 +177,7 @@ def ingest(db,payload:TelemetryIn,received_at=None,*,detect_candidates=False,cap
     if state is None:
         state=AnimalState(animal_id=animal.id,outside_count=0,geofence_status="unknown");db.add(state);db.flush()
     if state.observed_at and row.observed_at<=state.observed_at: return {"id":str(row.id),"duplicate":False,"animal_id":str(row.animal_id),"state_updated":False}
-    if state.observed_at and (row.observed_at-state.observed_at).total_seconds()>2*device.interval_seconds+30:
-        state.outside_count=0
+    state.outside_count=escape_count_after_gap(state.outside_count,state.observed_at,row.observed_at,device.interval_seconds)
     state.telemetry_id=row.id; state.observed_at=row.observed_at
     evaluated_at=max(now,utcnow())
     zone=db.scalar(select(PastureAssignment).where(PastureAssignment.animal_id==animal.id,at_time(PastureAssignment,evaluated_at)))
@@ -250,15 +201,13 @@ def ingest(db,payload:TelemetryIn,received_at=None,*,detect_candidates=False,cap
             condition(db,device,animal.id,"high_surface_temperature",temperature_alert(row.surface_temperature_c,rules.temperature_high_c),telemetry=row,detail={"surface_temperature_c":row.surface_temperature_c,"threshold_c":rules.temperature_high_c,"preventive":True,"message":"Revisión presencial; lectura superficial no diagnóstica","rule_version":rules.version})
         if rules.activity_enabled and row.activity_index is not None:
             start=row.observed_at-timedelta(minutes=rules.activity_window_minutes)
-            samples=db.scalars(select(Telemetry).where(Telemetry.assignment_id==assignment.id,Telemetry.observed_at>=start,Telemetry.observed_at<=row.observed_at).order_by(Telemetry.observed_at)).all()
-            complete=len(samples)>=2 and all(s.activity_index is not None for s in samples) and (row.observed_at-samples[0].observed_at).total_seconds()>=max(0,rules.activity_window_minutes*60-device.interval_seconds)
-            no_gaps=all((b.observed_at-a.observed_at).total_seconds()<=2*device.interval_seconds+30 for a,b in zip(samples,samples[1:]))
-            if complete and no_gaps:
-                average=sum(s.activity_index for s in samples)/len(samples)
+            samples=db.execute(select(Telemetry.observed_at,Telemetry.activity_index).where(Telemetry.assignment_id==assignment.id,Telemetry.observed_at>=start,Telemetry.observed_at<=row.observed_at).order_by(Telemetry.observed_at)).all()
+            average=activity_average([tuple(s) for s in samples],row.observed_at,rules.activity_window_minutes,device.interval_seconds)
+            if average is not None:
                 condition(db,device,animal.id,"low_activity",low_activity_alert(average,rules.activity_low_threshold),telemetry=row,detail={"average":average,"threshold_activity":rules.activity_low_threshold,"window_minutes":rules.activity_window_minutes,"preventive":True,"rule_version":rules.version})
         if rules.proximity_enabled and fence and row.gnss_valid and inside is not None:
             distance=db.scalar(text("SELECT ST_Distance(t.point::geography,ST_Boundary(g.geometry)::geography) FROM telemetry t,geofences g WHERE t.id=:t AND g.id=:g"),{"t":row.id,"g":fence.id})
-            condition(db,device,animal.id,"proximity",bool(inside and distance<=rules.proximity_meters),telemetry=row,geofence=fence,detail={"distance_meters":distance,"threshold_meters":rules.proximity_meters,"rule_version":rules.version})
+            condition(db,device,animal.id,"proximity",proximity_alert(inside,distance,rules.proximity_meters),telemetry=row,geofence=fence,detail={"distance_meters":distance,"threshold_meters":rules.proximity_meters,"rule_version":rules.version})
     db.flush()
     return {"id":str(row.id),"duplicate":False,"animal_id":str(row.animal_id),"state_updated":True}
 
@@ -271,8 +220,8 @@ def check_timeouts(db,now=None):
         animal=db.get(Animal,assignment.animal_id) if assignment else None
         if animal and animal.enabled:
             baseline=max(d.last_received_at or assignment.valid_from,assignment.valid_from)
-            timeout=(now-baseline).total_seconds()>3*d.interval_seconds+30
-            condition(db,d,animal.id,"communication_timeout",timeout,detail={"last_received_at":d.last_received_at.isoformat() if d.last_received_at else None,"threshold_seconds":3*d.interval_seconds+30},at=now)
+            timeout=is_offline(baseline,now,d.interval_seconds)
+            condition(db,d,animal.id,"communication_timeout",timeout,detail={"last_received_at":d.last_received_at.isoformat() if d.last_received_at else None,"threshold_seconds":offline_after(d.interval_seconds)},at=now)
         configs=db.scalars(select(DeviceConfig).where(DeviceConfig.device_id==d.id,DeviceConfig.status.in_(["requested","sent"]))).all()
         for config in configs:
             if (now-config.requested_at).total_seconds()>settings().config_timeout_seconds:

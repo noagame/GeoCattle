@@ -1,9 +1,9 @@
 """Discovery and first-hop reception attribution for the academic radio bus."""
-import json
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .audit_log import record
 from .v3_security import execute, one, rows
 
 RADIO_NODES = (1, 2)
@@ -59,10 +59,8 @@ def candidate_json(candidate):
 
 
 def audit_detection(db, farm_id, candidate, actor=None):
-    execute(db, """INSERT INTO audit_log(id,farm_id,account_id,actor_id,actor_kind,object_type,object_id,action,at,after)
-        SELECT gen_random_uuid(),id,account_id,:actor,:kind,'gateway_candidate',:candidate,'detect',now(),CAST(:details AS jsonb)
-        FROM farms WHERE id=:farm""", farm=farm_id, actor=actor, kind='user' if actor else 'service',
-        candidate=str(candidate['id']), details=json.dumps(candidate_json(candidate), default=str))
+    record(db, farm_id=farm_id, actor_id=actor, object_type='gateway_candidate', object_id=candidate['id'],
+           action='detect', after=candidate_json(candidate))
 
 
 def register_usb_gateway(db, farm_id, body, now, actor=None):

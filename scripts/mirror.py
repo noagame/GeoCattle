@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 import docker_project  # noqa: E402
+from adapters import private_config  # noqa: E402
 from geocattle import mirror_tables  # noqa: E402
 
 RUNTIME = ROOT / '.runtime' / 'espejo'
@@ -78,17 +79,7 @@ class MirrorError(RuntimeError):
 def read_env(path):
     if not path.is_file():
         raise MirrorError(f'Falta el archivo privado {path}.')
-    values = {}
-    for line in path.read_text(encoding='utf-8-sig').splitlines():
-        line = line.strip()
-        if not line or line.startswith('#') or '=' not in line:
-            continue
-        key, value = line.split('=', 1)
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
-            value = value[1:-1]
-        values[key.strip()] = value
-    return values
+    return private_config.read(path)
 
 
 def add_missing(path, additions):
@@ -324,7 +315,7 @@ def admin_command(values, email, name, promote=False):
     url = URL.create('postgresql+psycopg', username=values['POSTGRES_USER'], password=values['POSTGRES_PASSWORD'],
                      host='127.0.0.1', port=int(values['DB_PORT']), database=values['POSTGRES_DB'])
     env = {**os.environ, **values, 'DATABASE_URL': url.render_as_string(hide_password=False),
-           'PYTHONPATH': str(ROOT / 'backend'), 'PYTHONUTF8': '1'}
+           'PYTHONPATH': os.pathsep.join((str(ROOT / 'backend'), str(ROOT))), 'PYTHONUTF8': '1'}
     command = [sys.executable, '-m', 'geocattle.seed_v3', '--admin-email', email, '--admin-name', name]
     return command + ['--promote'] * promote, env
 
@@ -443,7 +434,7 @@ def tunnel_command(values, direct=None, cloudflared='cloudflared', known_hosts=N
                '-o', 'BatchMode=yes',
                '-R', f'0.0.0.0:{DB_PORT_REMOTE}:127.0.0.1:{int(values["DB_PORT"])}']
     if values.get('MIRROR_SUPPORT', 'true').lower() != 'false':
-        command += ['-R', f'0.0.0.0:{WEB_PORT_REMOTE}:127.0.0.1:8084']
+        command += ['-R', f'0.0.0.0:{WEB_PORT_REMOTE}:127.0.0.1:{private_config.PROTOTYPE_WEB_PORT}']
     if direct or jump:
         command += ['-L', f'127.0.0.1:{INBOX_LOCAL_PORT}:{INBOX_TARGET}']
     if direct:

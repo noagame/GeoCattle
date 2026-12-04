@@ -13,9 +13,9 @@ from .device_inventory import create_inventory_device, device_json
 from .domain import append_audit
 from .models import Device, Farm
 from .schemas import DeviceCandidateApproval, DeviceCandidateIn, DeviceIn
-from .security import current_user, owner, service_auth
+from .farm_access import ensure, farm_scope, owner
+from .security import current_user, service_auth
 from .settings import settings
-from .v3_api import farm_scope
 from .v3_security import one, rows
 
 router = APIRouter(prefix='/api/v1/v3/device-candidates', tags=['Device candidates'])
@@ -54,7 +54,7 @@ def register_candidate(body: DeviceCandidateIn, request: Request,
         service_auth(request)
     else:
         # Browser writes use the active farm, CSRF and the inventory's session policy.
-        user = owner(current_user(request, db))
+        user = ensure(current_user(request, db), 'farm.manage')
         farm_id, actor = farm_scope(user), user.id
     farm_id = capture_farm(db, farm_id)
     candidate = register_detection(db, farm_id, body, actor)

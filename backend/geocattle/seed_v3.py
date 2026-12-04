@@ -6,10 +6,10 @@ La contraseña nueva se toma únicamente de V3_ADMIN_PASSWORD. --promote eleva u
 sin predios ni membresías vigentes y conserva su contraseña, su TOTP y su historial.
 """
 import argparse
-import json
 import os
 from uuid import uuid4
 from sqlalchemy import text
+from .audit_log import record
 from .db import SessionLocal
 from .security import hash_password
 
@@ -74,10 +74,8 @@ def promote(db, user, parser):
     db.execute(text("UPDATE users SET role='admin',farm_id=NULL WHERE id=:u"), {"u": user["id"]})
     db.execute(text("INSERT INTO platform_admins(user_id) VALUES(:u) ON CONFLICT DO NOTHING"), {"u": user["id"]})
     db.execute(text("UPDATE login_sessions SET revoked_at=now() WHERE user_id=:u AND revoked_at IS NULL"), {"u": user["id"]})
-    db.execute(text("""INSERT INTO audit_log(id,actor_id,actor_kind,object_type,object_id,action,at,before,after)
-      VALUES(:id,:actor,'user','user',:object_id,'admin_promotion',now(),CAST(:before AS jsonb),CAST(:after AS jsonb))"""),
-      {"id": uuid4(), "actor": user["id"], "object_id": str(user["id"]),
-       "before": json.dumps({"role": user["role"]}), "after": json.dumps({"role": "admin"})})
+    record(db, farm_id=None, actor_id=user["id"], object_type="user", object_id=user["id"], action="admin_promotion",
+           before={"role": user["role"]}, after={"role": "admin"})
     print("Cuenta elevada a administrador; conserva su contraseña. Si no tiene TOTP, actívalo en Mi perfil")
 
 
@@ -111,9 +109,8 @@ def main():
                   VALUES(:id,NULL,:email,:email,:password_hash,'admin',true,:name)"""),
                   {"id":user_id,"email":email,"password_hash":hash_password(password),"name":args.admin_name})
                 db.execute(text("INSERT INTO platform_admins(user_id) VALUES(:id)"), {"id":user_id})
-                db.execute(text("""INSERT INTO audit_log(id,actor_id,actor_kind,object_type,object_id,action,at,after)
-                  VALUES(:id,:actor,'user','user',:object_id,'admin_bootstrap',now(),CAST(:after AS jsonb))"""),
-                  {"id":uuid4(),"actor":user_id,"object_id":str(user_id),"after":'{"role":"admin","mfa_setup_required":true}'})
+                record(db, farm_id=None, actor_id=user_id, object_type="user", object_id=user_id, action="admin_bootstrap",
+                       after={"role": "admin", "mfa_setup_required": True})
                 print("Administrador creado; debe completar enrolamiento MFA para acceder al panel")
         print("Conciliación V3:", counts)
 

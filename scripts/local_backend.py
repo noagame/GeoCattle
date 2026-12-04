@@ -16,16 +16,14 @@ def main():
     config = args.env_file.resolve() if args.env_file else root / '.env'
     if not config.exists():
         parser.error('Ejecute primero python3 scripts/configure.py')
-    private = {}
-    for line in config.read_text(encoding='utf-8-sig').splitlines():
-        if '=' in line and not line.lstrip().startswith('#'):
-            key, value = line.split('=', 1)
-            private[key] = value
+    sys.path.insert(0, str(root))
+    from adapters import private_config
+    private = private_config.read(config)
     env = {**os.environ, **private}
     # Configuración sólo de desarrollo y QA. Operación usa el usuario restringido
     # del contenedor; migración/seed/tests necesitan el usuario de preparación.
-    env['DATABASE_URL'] = 'postgresql+psycopg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@127.0.0.1:{DB_PORT}/{POSTGRES_DB}'.format(**private)
-    env['PYTHONPATH'] = str(root / 'backend')
+    env['DATABASE_URL'] = private_config.database_url(private)
+    env['PYTHONPATH'] = os.pathsep.join((str(root / 'backend'), str(root)))
     env['MQTT_HOST'] = '127.0.0.1'
     env['MQTT_PORT'] = private.get('MQTT_PORT', '1884')
     env['MQTT_SPOOL_PATH'] = str(root / '.runtime' / 'mqtt-spool.sqlite3')

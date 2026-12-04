@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Info, Plus, Radio, RefreshCw, Trash2, Usb } from 'lucide-react';
 import type { DeviceCandidate, DeviceCandidateApprove, DeviceCandidateApproveResult } from './v3types';
-import { ApiError, date, write } from './api';
+import { ApiError, date, useData, write } from './api';
 import { detectUsbCollar } from './collarSerial';
 import { CollarDialog, collarTimestamp } from './CollarLifecycle';
 import { Empty, ErrorNotice, Loading, Panel, PanelTitle, Submit } from './ui';
 import type { Notify } from './App';
+
+export function usePendingDeviceCandidates(enabled: boolean) {
+  return useData<{ items: DeviceCandidate[] }>(enabled ? '/v3/device-candidates?status=pending' : null, 30000);
+}
 
 const usbProgress = {
   selecting: 'Selecciona el puerto USB del collar, no el de la receptora.',
@@ -71,9 +75,9 @@ export function validateCandidateApproval(input: CandidateApprovalInput): Candid
   };
 }
 
-export function UsbCollarDetection({ onDetected, onCandidatesChange }: {
+export function UsbCollarDetection({ onDetected, reloadCandidates }: {
   onDetected: (candidate: DeviceCandidate) => void;
-  onCandidatesChange: () => void;
+  reloadCandidates: () => void;
 }) {
   const [usbStage, setUsbStage] = useState<keyof typeof usbProgress | null>(null);
   const [usbBusy, setUsbBusy] = useState(false);
@@ -99,7 +103,7 @@ export function UsbCollarDetection({ onDetected, onCandidatesChange }: {
       const candidate = await write<DeviceCandidate>('/v3/device-candidates', { ...descriptor, source: 'usb' });
       if (usbRun.current !== run) return;
       if (!candidate.id || candidate.status !== 'pending') throw new Error('El servidor no confirmó la detección USB. Actualiza la bandeja y vuelve a intentarlo.');
-      onCandidatesChange();
+      reloadCandidates();
       if (!run.signal.aborted) onDetected(candidate);
     } catch (error) {
       if (!run.signal.aborted) {
@@ -140,7 +144,7 @@ export function UsbCollarDetection({ onDetected, onCandidatesChange }: {
 }
 
 export function DeviceCandidatesPanel({
-  canWrite, notify, candidates, approving, onApprove, onApproved, onCandidatesChange, now = Date.now(),
+  canWrite, notify, candidates, approving, onApprove, onApproved, now = Date.now(),
 }: {
   canWrite: boolean;
   notify: Notify;
@@ -153,7 +157,6 @@ export function DeviceCandidatesPanel({
   approving: DeviceCandidate | null;
   onApprove: (candidate: DeviceCandidate | null) => void;
   onApproved: () => void;
-  onCandidatesChange: () => void;
   now?: number;
 }) {
   const [dismissing, setDismissing] = useState<DeviceCandidate | null>(null);
@@ -251,7 +254,7 @@ export function DeviceCandidatesPanel({
           onClose={() => setDismissing(null)}
           onDismissed={() => {
             setDismissing(null);
-            onCandidatesChange();
+            candidates.reload();
           }}
           notify={notify}
         />

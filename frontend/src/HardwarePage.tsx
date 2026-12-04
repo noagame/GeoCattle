@@ -155,10 +155,10 @@ export function HardwarePage({ farmId }: { farmId: string }) {
   const collarSelect = useRef<HTMLSelectElement>(null);
   const [section, setSection] = useState<'summary' | 'history' | 'daily'>('summary');
   const [offset, setOffset] = useState(0); const [selected, setSelected] = useState<Sample | null>(null);
-  const samples = useData<Samples>(`/hardware/telemetry?day=${day}&hardware_id=${encodeURIComponent(collar)}&offset=${offset}`, 5000, farmId);
-  const daily = useData<Daily>(`/hardware/daily?hardware_id=${encodeURIComponent(collar)}&days=30`, 15000, farmId);
-  const overview = useData<Overview>('/hardware/overview', 5000, farmId);
-  const receiver = useData<Receiver>('/hardware/receiver', 5000, farmId);
+  const samples = useData<Samples>(`/hardware/telemetry?day=${day}&hardware_id=${encodeURIComponent(collar)}&offset=${offset}`, 5000);
+  const daily = useData<Daily>(`/hardware/daily?hardware_id=${encodeURIComponent(collar)}&days=30`, 15000);
+  const overview = useData<Overview>('/hardware/overview', 5000);
+  const receiver = useData<Receiver>('/hardware/receiver', 5000);
   const cloudReceiver = Boolean(receiver.data?.firmware);
   const receiverMode = receiver.data?.receiver_mode === 'gateways' ? 'Por gateways' : receiver.data?.receiver_mode === 'direct' ? 'Directo' : 'Sin informar';
   const rows = samples.data?.items ?? [];

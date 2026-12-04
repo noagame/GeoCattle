@@ -78,6 +78,8 @@ jobs:
           qa.test_lora_usb
           qa.test_esp32_contract
           qa.test_academic_bridge
+          qa.test_private_config
+          qa.test_delivery_queue
 
       - name: Probar extensiones de captura presentes en esta rama
         run: |

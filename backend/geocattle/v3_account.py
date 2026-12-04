@@ -17,6 +17,8 @@ from .mirror_api import queue_write
 from .mirror_policy import WRITE_DENIED
 from .mirror_replay import replay_for
 from .models import Farm, User, utcnow
+from .farm_access import is_platform_admin
+from .mirror_policy import mirror_write
 from .security import admin_login_requires_mfa, current_user, hash_password, token_hash, verify_password
 from .settings import settings
 from .v3_auth import issue_session
@@ -200,7 +202,7 @@ def create_support_request(db, user, kind, description, *, ident: UUID | None = 
 
 
 def global_support_admin(user):
-    if user.base_role != 'admin' or user.farm_id is not None:
+    if not is_platform_admin(user) or user.farm_id is not None:
         raise HTTPException(403, 'Abre el panel global de administración para gestionar solicitudes')
 
 
@@ -223,6 +225,7 @@ def support_requests(admin: bool = False, status: Literal['pending', 'resolved',
 
 
 @router.post('/support-requests', status_code=201)
+@mirror_write('support_request')
 def submit_support_request(body: SupportRequest, request: Request,
         user=Depends(current_user), db=Depends(get_db, scope='function')):
     queued = queue_write(request, db, user, body)
@@ -234,6 +237,7 @@ def submit_support_request(body: SupportRequest, request: Request,
 
 
 @router.post('/support-requests/{ident}/decision')
+@mirror_write('admin_order')
 def decide_support_request(ident: UUID, body: SupportDecision, request: Request,
         user=Depends(current_user), db=Depends(get_db, scope='function')):
     if settings().mirror_mode == 'replica' and user.base_role != 'admin':
@@ -342,7 +346,7 @@ def recovery_login(body: RecoveryLogin, request: Request, response: Response, db
 
 @router.post('/password/reset-issue')
 def issue_password_reset(body: ResetIssue, request: Request, user=Depends(current_user), db=Depends(get_db, scope='function')):
-    if user.base_role != 'admin':
+    if not is_platform_admin(user):
         raise HTTPException(403, 'Solo el administrador puede emitir recuperación asistida')
     # Dos administradores que se restablecen mutuamente adquieren ambas identidades en un
     # orden determinista, antes de que se bloquee cualquier factor de autenticación.

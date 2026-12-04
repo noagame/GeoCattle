@@ -8,7 +8,7 @@ import ts from 'typescript';
 const compiledDir = mkdtempSync(fileURLToPath(new URL('./.report-preview-', import.meta.url)));
 let displayCell, visibleColumns;
 try {
-  for (const fileName of ['api.ts', 'mirror.ts', 'ui.tsx', 'ReportDownloads.tsx', 'V3Reports.tsx']) {
+  for (const fileName of ['api.ts', 'farmData.ts', 'mirror.ts', 'ui.tsx', 'ReportDownloads.tsx', 'V3Reports.tsx']) {
     const source = readFileSync(new URL(`../src/${fileName}`, import.meta.url), 'utf8');
     const { outputText } = ts.transpileModule(source, {
       fileName, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, jsx: ts.JsxEmit.ReactJSX },

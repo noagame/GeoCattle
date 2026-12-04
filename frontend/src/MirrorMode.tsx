@@ -10,6 +10,7 @@ import { canWrite, fieldOnlyMessage, freshnessText, mirrorPollInterval, submissi
 export const MirrorContext = createContext<{ info?: MirrorInfo; role?: User['role'] }>({});
 
 export function useMirrorInfo(userId?: string) {
+  // El pulso describe la instalación y se conserva al seleccionar otro predio.
   return useData<MirrorInfo>(userId ? '/mirror/info' : null, mirrorPollInterval, userId);
 }
 
@@ -46,7 +47,7 @@ const submissionKinds: Record<MirrorSubmission['kind'], string> = {
 export function MirrorSubmissions({ user, onOpenDrafts }: { user: User; onOpenDrafts: (farmId: string) => void }) {
   const [offset, setOffset] = useState(0);
   const limit = 25;
-  const submissions = useData<List<MirrorSubmission>>(`/mirror/submissions?limit=${limit}&offset=${offset}`, mirrorPollInterval, user.id);
+  const submissions = useData<List<MirrorSubmission>>(`/mirror/submissions?limit=${limit}&offset=${offset}`, mirrorPollInterval);
   return <>
     <PageTitle title="Mis envíos" description="Consulta el estado de tus solicitudes y órdenes al PC del campo." />
     <Panel>

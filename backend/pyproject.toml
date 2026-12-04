@@ -12,3 +12,4 @@ build-backend = "setuptools.build_meta"
 include = ["geocattle*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = [".."]

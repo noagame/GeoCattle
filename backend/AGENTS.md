@@ -10,6 +10,7 @@ Este directorio contiene el paquete FastAPI, el contenedor, las dependencias y p
 - XlsxWriter genera las exportaciones en ejecución. openpyxl pertenece al extra `test` y al target Docker `test`, donde comprueba los archivos en las pruebas de integración.
 - Los cambios en esquema se coordinan con [database](../database/AGENTS.md) y los cambios de arranque con [scripts](../scripts/AGENTS.md).
 - La imagen incluye los adaptadores para compartir el parser bus_v1 con el endpoint de lotes HTTPS de la T3.
+- pytest añade la raíz del repositorio al buscador de módulos para cargar los adaptadores compartidos también desde `backend/`.
 
 ## Verificación
 

@@ -16,7 +16,9 @@ function moduleUrl(filename, imports = {}) {
 
 const mirrorUrl = moduleUrl('mirror');
 const { canWrite, freshnessText, isQueuedWrite, queuedMessage, submissionLabels, supportQueuedMessage, supportRequestsPath } = await import(mirrorUrl);
-const { ApiError, write } = await import(moduleUrl('api', { './mirror': mirrorUrl, react: import.meta.resolve('react') }));
+const { api, ApiError, setApiSession, subscribeApi, write } = await import(moduleUrl('api', {
+  './mirror': mirrorUrl, './farmData': moduleUrl('farmData'), react: import.meta.resolve('react'),
+}));
 
 test('modo espejo cruza modo, perfil y acción con los permisos existentes', () => {
   const vetChanges = ['animal_profile', 'health_record', 'health_schedule'];
@@ -43,10 +45,8 @@ test('el cliente entrega la respuesta 202 encolada y emite el aviso pendiente', 
   const receipt = { queued: true, outbox_id: '7e29915a-0031-42cc-8e6c-c510d431ef9a', status: 'queued' };
   const calls = [];
   const restoreFetch = globalThis.fetch;
-  const restoreWindow = globalThis.window;
-  globalThis.window = new EventTarget();
-  window.addEventListener('mirror-queued', event => calls.push(event.detail));
-  t.after(() => { globalThis.fetch = restoreFetch; globalThis.window = restoreWindow; });
+  const unsubscribe = subscribeApi(notice => { if (notice.type === 'queued') calls.push(notice.message); });
+  t.after(() => { globalThis.fetch = restoreFetch; unsubscribe(); });
 
   globalThis.fetch = async () => Response.json(receipt, { status: 202 });
   const result = await write('/v3/changes', { action: 'animal_profile' });
@@ -69,6 +69,34 @@ test('el cliente entrega la respuesta 202 encolada y emite el aviso pendiente', 
   globalThis.fetch = async () => Response.json({ detail: denied }, { status: 403 });
   await assert.rejects(write('/devices', {}), error => error instanceof ApiError && error.status === 403 && error.message === denied);
   assert.deepEqual(calls, [queuedMessage, supportQueuedMessage]);
+});
+
+test('las peticiones de un contexto anterior o abortadas no emiten avisos de sesión', async t => {
+  const restoreFetch = globalThis.fetch;
+  const notices = [];
+  const unsubscribe = subscribeApi(notice => notices.push(notice));
+  t.after(() => { globalThis.fetch = restoreFetch; setApiSession(''); unsubscribe(); });
+
+  const previous = Promise.withResolvers();
+  globalThis.fetch = () => previous.promise;
+  const outdated = api('/devices');
+  setApiSession('contexto nuevo');
+  previous.resolve(Response.json({ detail: 'Sesión anterior' }, { status: 401 }));
+  await assert.rejects(outdated, { status: 401 });
+  assert.deepEqual(notices, []);
+
+  const controller = new AbortController();
+  const aborted = Promise.withResolvers();
+  globalThis.fetch = () => aborted.promise;
+  const discarded = api('/devices', { signal: controller.signal });
+  controller.abort();
+  aborted.reject(new Error('Abortada'));
+  await assert.rejects(discarded, { status: 0 });
+  assert.deepEqual(notices, []);
+
+  globalThis.fetch = async () => Response.json({ detail: 'Sesión vencida' }, { status: 401 });
+  await assert.rejects(api('/devices'), { status: 401 });
+  assert.deepEqual(notices, [{ type: 'connectivity', connected: true }, { type: 'expired' }]);
 });
 
 test('Mis envíos traduce todos los estados de la bandeja', () => {

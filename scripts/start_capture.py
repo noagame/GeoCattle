@@ -26,7 +26,7 @@ def capture_context(args):
         env_file = ROOT / env_file
     if not env_file.exists():
         raise SystemExit('Prepara primero el backend y su archivo privado: python scripts/docker_project.py prepare --environment development')
-    from adapters.lora_usb import load_env
+    from adapters.private_config import PROTOTYPE_WEB_PORT, read as load_env
     values = load_env(env_file)
     if values.get('APP_ENV') != 'development' or values.get('SIMULATION_ENABLED', '').lower() != 'false':
         raise SystemExit('La captura fisica requiere development y SIMULATION_ENABLED=false; no se enviaran datos reales a simulacion.')
@@ -35,7 +35,7 @@ def capture_context(args):
     directory = Path(directory)
     if not directory.is_absolute():
         directory = ROOT / directory
-    base = (args.api_url or f"http://127.0.0.1:{values.get('WEB_PORT', '8084' if backend == 'native' else '8086')}").rstrip('/')
+    base = (args.api_url or f"http://127.0.0.1:{values.get('WEB_PORT', str(PROTOTYPE_WEB_PORT) if backend == 'native' else '8086')}").rstrip('/')
     return {'backend': backend, 'env_file': env_file, 'directory': directory, 'base_url': base, 'environment': 'development'}
 
 

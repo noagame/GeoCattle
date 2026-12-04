@@ -1,7 +1,7 @@
 """Exportación de métricas e inventario del predio activo."""
 import re
-from dataclasses import asdict, fields
-from datetime import date, timedelta
+from dataclasses import asdict, dataclass, fields
+from datetime import date
 from typing import Literal
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
@@ -9,14 +9,13 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from .db import get_db
-from .hardware_api import period
+from .farm_period import farm_days
+from .farm_telemetry import DAILY_FIELDS, READING_FIELDS, TELEMETRY_DAILY, TELEMETRY_READINGS, TELEMETRY_SUMMARY
 from .kpi_metrics import Evidence, Metric, calculate_metrics
 from .models import Farm, utcnow
-from .owner_export_queries import (ALERT_SUMMARY, ALERT_TRACE, COLLARS, GATEWAYS, METRIC_EVIDENCE, TELEMETRY_DAILY,
-                                   TELEMETRY_READINGS, TELEMETRY_SUMMARY)
+from .owner_export_queries import ALERT_SUMMARY, ALERT_TRACE, COLLARS, GATEWAYS, METRIC_EVIDENCE
 from .report_exports import CsvDelimiter, EXPORT_LIMIT, export_response
-from .security import owner
-from .v3_api import farm_scope
+from .farm_access import farm_scope, owner
 from .v3_farm_indicators import ALERT_LABELS
 from .v3_security import one, rows
 
@@ -40,19 +39,6 @@ GATEWAY_FIELDS = {
     'latitude': 'Latitud', 'installed_at': 'Instalación', 'last_seen_at': 'Última comunicación',
     'node_id': 'Nodo local', 'period_receptions': 'Recepciones en el período',
     'withdrawn_at': 'Fecha de baja', 'withdrawal_reason': 'Motivo registrado',
-}
-DAILY_FIELDS = {
-    'day': 'Día', 'hardware_id': 'ID de hardware', 'name': 'Collar', 'samples': 'Lecturas',
-    'positions': 'Con posición', 'temperatures': 'Con temperatura', 'temperature_min': 'Temp. mínima (°C)',
-    'temperature_max': 'Temp. máxima (°C)', 'rest_samples': 'Muestras en reposo',
-    'moving_samples': 'Muestras en movimiento', 'battery_min_mv': 'Batería mínima (mV)',
-    'battery_max_mv': 'Batería máxima (mV)', 'first_at': 'Primera lectura', 'last_at': 'Última lectura',
-}
-READING_FIELDS = {
-    'hardware_id': 'ID de hardware', 'diio': 'DIIO', 'animal_name': 'Bovino', 'seq': 'Secuencia',
-    'observed_at': 'Observación', 'received_at': 'Recepción', 'gnss_valid': 'GPS válido', 'latitude': 'Latitud',
-    'longitude': 'Longitud', 'surface_temperature_c': 'Temperatura superficial (°C)',
-    'activity_index': 'Actividad RMS (g)', 'movement_state': 'Movimiento', 'battery_mv': 'Batería (mV)',
 }
 ALERT_FIELDS = {
     'opened_at': 'Apertura', 'resolved_at': 'Resolución', 'duration_minutes': 'Duración (min)',
@@ -78,15 +64,19 @@ INVENTORY_SUMMARY = """
 """
 
 
-def date_window(start, end, as_of, timezone):
-    zone = ZoneInfo(timezone)
-    end = end or start or as_of.astimezone(zone).date()
-    start = start or end
-    if end < start or (end - start).days >= 366 or end == date.max:
-        raise HTTPException(422, 'Selecciona un período válido de hasta 366 días')
-    start_at, _ = period(start, timezone)
-    _, end_at = period(end, timezone)
-    return start, end, start_at, min(end_at, as_of)
+@dataclass(frozen=True)
+class ReportRun:
+    """Lo que comparten las salidas de un mismo informe: datos, formato y metadatos."""
+    farm: Farm
+    params: dict
+    preview: bool
+    format: str
+    filename: str
+    zone: ZoneInfo
+    metadata: list
+    origin: str
+    delimiter: str
+    context: dict
 
 
 def evidence_for(db, params):
@@ -110,16 +100,12 @@ def owner_report(kind: ReportKind, response: Response, start: date | None = None
         raise HTTPException(422, 'El informe combinado solo está disponible en Excel')
     as_of = utcnow()
     zone = ZoneInfo(farm.timezone)
-    if days is not None:
-        if start is not None or end is not None:
-            raise HTTPException(422, 'Selecciona un período predefinido o un rango, no ambos')
-        end = as_of.astimezone(zone).date()
-        start = end - timedelta(days=int(days) - 1)
-    start, end, start_at, stop_at = date_window(start, end, as_of, farm.timezone)
+    span = farm_days(start, end, farm.timezone, now=as_of, last_days=int(days) if days else None)
+    start, end, start_at, stop_at = span.start, span.end, span.start_at, min(span.end_at, as_of)
     simulation = farm.environment == 'simulation'
     origin = 'Simulado' if simulation else 'Físico'
     params = dict(farm=farm.id, account=farm.account_id, simulation=simulation, as_of=as_of,
-                  start_at=start_at, stop_at=stop_at)
+                  start_at=start_at, stop_at=stop_at, hardware=None)
     preview = format == 'json'
     response.headers.update(NO_CACHE)
     context = dict(farm_id=farm.id, farm_name=farm.name, environment=farm.environment, origin=origin,
@@ -129,11 +115,11 @@ def owner_report(kind: ReportKind, response: Response, start: date | None = None
                 ('Generado', as_of), ('Corte de datos del período (exclusivo)', max(start_at, stop_at))]
     slug = re.sub(r'[^a-z0-9]+', '-', normalize('NFKD', farm.name).lower()).strip('-')[:60] or str(farm.id)
     filename = f'geocattle-{kind}-{slug}-{start}-{end}'
+    run = ReportRun(farm, params, preview, format, filename, zone, metadata, origin, delimiter, context)
     if kind == 'alertas':
-        return alert_report(db, params, farm, preview, format, filename, zone, metadata, origin, delimiter, context)
+        return alert_report(db, run)
     if kind in ('telemetria', 'diario'):
-        return telemetry_report(db, kind, params, farm, preview, format, filename, zone, metadata, origin,
-                                delimiter, context)
+        return telemetry_report(db, kind, run)
     if kind != 'dispositivos':
         evidence = evidence_for(db, params)
         metrics = calculate_metrics(evidence, f'{start} a {end} ({farm.timezone})')
@@ -186,9 +172,11 @@ def owner_report(kind: ReportKind, response: Response, start: date | None = None
                            metadata=metadata, delimiter=delimiter, headers=NO_CACHE, sheets=sheets)
 
 
-def telemetry_report(db, kind, params, farm, preview, format, filename, zone, metadata, origin, delimiter, context):
+def telemetry_report(db, kind, run):
     """Historial completo del período (lecturas) o su acumulado por día y collar."""
-    params = {**params, 'tz': farm.timezone}
+    farm, preview, format, filename, zone, metadata, origin, delimiter, context = (
+        run.farm, run.preview, run.format, run.filename, run.zone, run.metadata, run.origin, run.delimiter, run.context)
+    params = {**run.params, 'tz': farm.timezone}
     if preview:
         summary = one(db, TELEMETRY_SUMMARY, **params)
         daily = rows(db, TELEMETRY_DAILY, **{**params, 'limit': 60})
@@ -215,9 +203,11 @@ def alert_labels(record):
             for key, value in record.items()}
 
 
-def alert_report(db, params, farm, preview, format, filename, zone, metadata, origin, delimiter, context):
+def alert_report(db, run):
     """Trazabilidad de alertas vigentes en el período, con su ubicación y acciones de atención."""
-    params = {**params, 'tz': farm.timezone}
+    farm, preview, format, filename, zone, metadata, origin, delimiter, context = (
+        run.farm, run.preview, run.format, run.filename, run.zone, run.metadata, run.origin, run.delimiter, run.context)
+    params = {**run.params, 'tz': farm.timezone}
     if preview:
         summary = one(db, ALERT_SUMMARY, **params)
         alerts = [alert_labels(record) for record in rows(db, ALERT_TRACE, **{**params, 'limit': 20})]

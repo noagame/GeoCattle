@@ -6,6 +6,7 @@ Base `/api/v1`. Fechas ISO 8601 con zona horaria y UUID textuales. GeoJSON WGS84
 
 - `POST /auth/login` `{username,password}` → `{user:{id,username,role,farm_id},csrf_token}` y cookie, o un desafío cuando se requiere TOTP. El desafío incluye `mfa_required`, `challenge_token` y `setup_required`. Solo la inscripción incluye `secret` y `otpauth_uri`; la sesión se abre después de verificar el código.
 - `GET /auth/me` → misma estructura.
+- `user.capabilities` lista los permisos del rol activo en el predio (`farm.manage`, `farm.write`, `team.manage`, `team.invite`, `audit.read`, `audit.platform`, `changes.propose`, `changes.review`, `changes.apply_direct`, `changes.track`, `drafts.use`, `reports.herd`, `reports.farm`) y `platform.admin` para el administrador de plataforma. La tabla vive en `backend/geocattle/farm_access.py`; la interfaz la usa para su navegación y el backend vuelve a comprobar cada operación.
 - `POST /auth/logout` → 204.
 
 ## Consultas
@@ -60,11 +61,11 @@ Telemetry: `{id,device_id,animal_id,session_id,seq,observed_at,received_at,longi
 
 La ingesta exige que `quality` sea un objeto JSON con valores finitos y hasta 16.384 caracteres al serializarlo.
 
-Device: `{id,hardware_id,dev_eui,name,transport,enabled,interval_seconds,config_version,pending_config:{version,interval_seconds,status}|null,animal_id,assignment_id,last_received_at,can_delete}`. `animal_id` y `assignment_id` son `null` si no hay asociación vigente; `can_delete` indica ausencia de historial operativo, no autorización de escritura.
+Device: `{id,hardware_id,dev_eui,name,transport,enabled,interval_seconds,config_version,pending_config:{version,interval_seconds,status}|null,animal_id,assignment_id,last_received_at,offline_after_seconds,can_delete}`. `offline_after_seconds` es el plazo sin recepción (3 × intervalo + 30 s) tras el que el collar queda sin comunicación. `animal_id` y `assignment_id` son `null` si no hay asociación vigente; `can_delete` indica ausencia de historial operativo, no autorización de escritura.
 
 Sector: `{id,name}`. Geofence: `{id,sector_id,name,version,active,geometry,created_at}`. Event: `{id,animal_id,animal_name,diio,device_id,type,severity,condition:"active"|"resolved",attention:"pending"|"acknowledged"|"in_review"|"concluded",opened_at,resolved_at,detail,actions:[]}`.
 
-Errores `{detail:string}` con 401 sin sesión, 403 permisos/CSRF/predio, 409 conflicto versión/identidad/asociación, 413 cuerpo mayor que 2 MiB y 422 validación. Las pantallas mantienen el estado anterior si falla una escritura.
+Errores `{detail:string}` con 401 sin sesión, 403 permisos/CSRF/predio, 409 conflicto versión/identidad/asociación o sesión sin predio activo en una consulta del predio (`/hardware/*`, `/reports/telemetry.*` y V3), 413 cuerpo mayor que 2 MiB y 422 validación. Las pantallas mantienen el estado anterior si falla una escritura.
 
 
 ## Asociación actual e historial por animal
@@ -147,7 +148,7 @@ Consultas de visualización, con sesión y predio autorizado:
   - `active_alerts` cuenta cada evento con `condition = 'active'` del predio vinculado al collar o al bovino asignado, una vez por evento.
   - `group` es `red` si falta asignación o lectura, si `communication_status` difiere de `recent` o si existe una alerta de comunicación activa (`communication_timeout`). Los demás collares reciben `yellow` cuando tienen alertas activas y `green` cuando no las tienen.
 - `GET /hardware/telemetry?day=AAAA-MM-DD&hardware_id=REAL01&limit=100&offset=0`: historial del día en la zona horaria del predio, con paginación (máximo 500).
-- `GET /hardware/daily?hardware_id=REAL01&days=30`: conteos de muestras y extremos de temperatura; `days` entre 1 y 366.
+- `GET /hardware/daily?hardware_id=REAL01&days=30`: conteos de muestras y extremos de temperatura y batería por día local y collar (`name`, `battery_min_mv`, `battery_max_mv` incluidos); `days` entre 1 y 366. Usa la misma consulta que `/v3/owner-exports/diario`: cuenta solo lecturas del origen del predio (físico o simulado) recibidas hasta el momento de la consulta.
 - `GET /hardware/receiver` devuelve el estado del predio activo a dueño o administrador. En el PC, si existe el archivo del puente USB, usa ese estado con vigencia de 30 s. Una instalación de producción fuera de réplica recurre al último estado de la T3, con vigencia de 90 s desde su recepción en el servidor, cuando falta el archivo USB. En réplica consulta el [estado replicado del predio](#estado-usb-en-modo-espejo). Para el predio simulado devuelve estado no disponible.
 
 ### Lotes HTTPS de la receptora T3
@@ -270,6 +271,7 @@ La réplica devuelve esa misma estructura de estado USB por `GET /hardware/recei
 
 ### Escrituras en `replica`
 
+- Cada ruta que la réplica acepta lo declara junto a su definición con `@mirror_write(destino)` (`backend/geocattle/mirror_policy.py`). La lista de esta sección se deriva de esas declaraciones y `tests/test_mirror_policy.py` la fija como contrato entre la réplica y el PC.
 - Las escrituras de la lista permitida responden `202` con `{"queued": true, "outbox_id": UUID, "status": "queued"}` y guardan el envío en `mirror_outbox`.
 - El administrador de plataforma puede encolar `POST /api/v1/v3/admin/owners`, `PATCH /api/v1/v3/admin/owners/{id}`, `PATCH /api/v1/v3/admin/users/{id}`, `POST /api/v1/v3/admin/users/{id}/owner` y `POST /api/v1/auth/support-requests/{id}/decision`. La decisión de soporte requiere el contexto global. Con predio activo también puede encolar `POST /api/v1/v3/changes` y `POST /api/v1/v3/changes/{id}/decision` para solicitudes ajenas al reemplazo de batería. El tipo es `admin_order`. La contraseña inicial de un alta de dueño viaja cifrada en la bandeja.
 - El veterinario con predio activo puede encolar `POST /api/v1/v3/changes` con `animal_profile`, `health_record` o `health_schedule` (`remote_change`) y las escrituras de sus borradores (`draft_revision`).

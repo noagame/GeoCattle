@@ -1,35 +1,50 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { Session } from './types';
+import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 import { isQueuedWrite, queuedMessage, supportQueuedMessage, supportRequestsPath } from './mirror';
+import { FarmDataCache } from './farmData';
 
-let csrf = '';
+let apiSession = { csrf: '' };
+type ApiNotice = { type: 'connectivity'; connected: boolean }
+  | { type: 'expired' }
+  | { type: 'queued'; message: string };
+const noticeListeners = new Set<(notice: ApiNotice) => void>();
+
+export function subscribeApi(listener: (notice: ApiNotice) => void) {
+  noticeListeners.add(listener);
+  return () => { noticeListeners.delete(listener); };
+}
+
+function publishNotice(notice: ApiNotice) {
+  for (const listener of noticeListeners) listener(notice);
+}
+
 export class ApiError extends Error {
   status: number;
   body: unknown;
   constructor(message: string, status: number, body?: unknown) { super(message); this.status = status; this.body = body; }
 }
-export function setSession(session: Session | null) { csrf = session?.csrf_token ?? ''; }
+export function setApiSession(csrf: string) { apiSession = { csrf }; }
 export function formatApiDetail(detail: unknown) {
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail)) return detail.map((error: { msg?: string; loc?: (string | number)[] } | null) =>
     `${Array.isArray(error?.loc) ? error.loc.slice(1).join('.') : 'Campo'}: ${error?.msg ?? 'valor inválido'}`).join(' · ');
   return '';
 }
-async function apiResponse(path: string, init: RequestInit = {}): Promise<Response> {
+async function apiResponse(path: string, init: RequestInit = {}, session = apiSession): Promise<Response> {
   const isWrite = init.method && !['GET', 'HEAD'].includes(init.method);
+  const isCurrent = () => session === apiSession && !init.signal?.aborted;
   let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, {
       ...init, credentials: 'same-origin', headers: {
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(isWrite && csrf ? { 'X-CSRF-Token': csrf } : {}), ...init.headers,
+        ...(isWrite && session.csrf ? { 'X-CSRF-Token': session.csrf } : {}), ...init.headers,
       },
     });
   } catch {
-    window.dispatchEvent(new CustomEvent('api-connectivity', { detail: false }));
+    if (isCurrent()) publishNotice({ type: 'connectivity', connected: false });
     throw new ApiError('No se pudo conectar con el servidor local. Comprueba la conexión a la red del predio.', 0);
   }
-  window.dispatchEvent(new CustomEvent('api-connectivity', { detail: response.status < 500 }));
+  if (isCurrent()) publishNotice({ type: 'connectivity', connected: response.status < 500 });
   if (!response.ok) {
     let detail = `La solicitud no se pudo completar (${response.status}).`;
     let errorBody: unknown;
@@ -38,18 +53,18 @@ async function apiResponse(path: string, init: RequestInit = {}): Promise<Respon
       errorBody = body;
       detail = formatApiDetail(body.detail) || detail;
     } catch { /* Error de infraestructura sin JSON: se conserva la descripción HTTP. */ }
-    if (response.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('session-expired'));
+    if (response.status === 401 && !path.startsWith('/auth/') && isCurrent()) publishNotice({ type: 'expired' });
     throw new ApiError(detail, response.status, errorBody);
   }
   return response;
 }
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await apiResponse(path, init);
+  const session = apiSession;
+  const response = await apiResponse(path, init, session);
   if (response.status === 204) return undefined as T;
   const result = await response.json();
-  if (response.status === 202 && isQueuedWrite(result)) {
-    const detail = path === supportRequestsPath ? supportQueuedMessage : queuedMessage;
-    window.dispatchEvent(new CustomEvent('mirror-queued', { detail }));
+  if (response.status === 202 && session === apiSession && !init?.signal?.aborted && isQueuedWrite(result)) {
+    publishNotice({ type: 'queued', message: path === supportRequestsPath ? supportQueuedMessage : queuedMessage });
   }
   return result as T;
 }
@@ -66,29 +81,18 @@ export async function downloadFile(path: string, fallbackFilename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 export const write = <T,>(path: string, body: unknown, method = 'POST') => api<T>(path, { method, body: JSON.stringify(body) });
+export const createFarmDataCache = () => new FarmDataCache((path, signal) => api(path, { signal }));
+export const FarmDataContext = createContext(createFarmDataCache());
+const unsubscribeIdle = () => {};
+
 export function useData<T>(path: string | null, interval = 0, contextKey = '') {
-  const [data, setData] = useState<T | null>(null);
-  const [dataKey, setDataKey] = useState('');
-  const key = `${contextKey}:${path ?? ''}`;
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [version, setVersion] = useState(0);
-  const reload = useCallback(() => setVersion(v => v + 1), []);
-  useEffect(() => {
-    if (!path) { setData(null); setError(''); setLoading(false); return; }
-    let alive = true;
-    setLoading(true); setError('');
-    api<T>(path).then(result => { if (alive) { setData(result); setDataKey(key); setError(''); } })
-      .catch(err => { if (alive) setError(err instanceof Error ? err.message : 'Ocurrió un error.'); })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [path, version, contextKey]);
-  useEffect(() => {
-    if (!interval || !path) return;
-    const timer = window.setInterval(reload, interval);
-    return () => window.clearInterval(timer);
-  }, [interval, path, reload]);
-  return { data: dataKey === key ? data : null, error, loading, reload };
+  const cache = useContext(FarmDataContext);
+  const subscribe = useCallback((listener: () => void) =>
+    path ? cache.subscribe(path, contextKey, interval, listener) : unsubscribeIdle, [cache, path, contextKey, interval]);
+  const getSnapshot = useCallback(() => cache.snapshot<T>(path, contextKey), [cache, path, contextKey]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const reload = useCallback(() => { if (path) cache.reload(path, contextKey); }, [cache, path, contextKey]);
+  return { ...snapshot, reload };
 }
 export function message(error: unknown) { return error instanceof Error ? error.message : 'La operación no se pudo completar.'; }
 export function date(value?: string | null) {

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .db import get_db
 from .models import User, utcnow
+from .farm_access import can, ensure, farm_scope
 from .security import current_user, token_hash, verify_password
 from .v3_security import audit, check_code, create_challenge, execute, live_mfa_session, one
 
@@ -71,12 +72,10 @@ class OperationIn(BaseModel):
 
 @router.post('/operation')
 def authorize_operation(body: OperationIn, request: Request, user=Depends(current_user), db=Depends(get_db, scope='function')):
-    if user.role not in ('owner', 'admin'):
-        raise HTTPException(403, 'Solo el dueño o administrador puede autorizar esta operación')
-    if body.method=='POST' and body.path==_PREFIX+'invitations' and user.role!='owner':
-        raise HTTPException(403, 'Solo el dueño del predio puede autorizar nuevas invitaciones')
-    if not user.farm_id:
-        raise HTTPException(409, 'Selecciona un predio autorizado antes de administrar el equipo')
+    ensure(user, 'farm.manage', 'Solo el dueño o administrador puede autorizar esta operación')
+    if body.method=='POST' and body.path==_PREFIX+'invitations':
+        ensure(user, 'team.invite', 'Solo el dueño del predio puede autorizar nuevas invitaciones')
+    farm_scope(user)
     # All MFA flows use user -> factor to serialize the identity-wide budget.
     one(db, 'SELECT id FROM users WHERE id=:u FOR UPDATE', u=user.id)
     identity = db.get(User, user.id)
@@ -116,7 +115,7 @@ def authorize_operation(body: OperationIn, request: Request, user=Depends(curren
 def require_operation(request, db, user, payload: dict):
     """Consume only in the protected write's transaction; rollback restores it."""
     token = request.headers.get('X-Operation-Token', '')
-    if user.role not in ('owner', 'admin') or not user.farm_id or not token or len(token) > 200:
+    if not can(user, 'farm.manage') or not user.farm_id or not token or len(token) > 200:
         raise HTTPException(403, 'Verifica tu identidad para confirmar esta operación exacta')
     session = request.state.session
     one(db, 'SELECT id FROM users WHERE id=:u FOR UPDATE', u=user.id)
@@ -124,8 +123,8 @@ def require_operation(request, db, user, payload: dict):
         raise HTTPException(403, 'La autorización requiere una sesión vigente')
     method, path = request.method.upper(), request.url.path
     validate_target(method, path)
-    if method=='POST' and path==_PREFIX+'invitations' and user.role!='owner':
-        raise HTTPException(403, 'Solo el dueño del predio puede autorizar nuevas invitaciones')
+    if method=='POST' and path==_PREFIX+'invitations':
+        ensure(user, 'team.invite', 'Solo el dueño del predio puede autorizar nuevas invitaciones')
     challenge = one(db, 'SELECT * FROM auth_challenges WHERE token_hash=:t FOR UPDATE', t=token_hash(token))
     expected = operation_digest(method, path, payload, user.farm_id)
     if (not challenge or challenge['purpose'] != 'step_up' or challenge['user_id'] != user.id

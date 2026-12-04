@@ -1,19 +1,23 @@
 """Telemetria de collares, incluso antes de asignarlos a bovinos."""
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
-from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import select, func, and_, or_, text, true
 from sqlalchemy.orm import aliased
 from .db import get_db
 from .device_candidates import capture_farm
-from .domain import at_time, freshness
-from .models import Animal, Assignment, Device, Event, Farm, Telemetry
+from . import farm_telemetry
+from .collar_rules import freshness, reading_window
+from .farm_period import day_bounds, farm_days, today
+from .farm_telemetry import reading_json
+from .domain import at_time
+from .models import Animal, Assignment, Device, Event, Telemetry
+from .farm_access import active_farm, ensure
 from .security import current_user, service_auth
 from .settings import settings
 
@@ -144,24 +148,13 @@ def report_receiver_batch(body: ReceiverBatch, farm_id: UUID = Header(alias='X-F
     return {'records': receipts}
 
 
-def period(day, timezone_name):
-    zone = ZoneInfo(timezone_name)
-    return (datetime.combine(day, time.min, zone).astimezone(timezone.utc),
-            datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(timezone.utc))
-
-
 def sample_dict(sample, collar, animal_name=None):
-    keys = ('id', 'device_id', 'animal_id', 'session_id', 'seq', 'observed_at',
-            'received_at', 'longitude', 'latitude', 'gnss_valid',
-            'surface_temperature_c', 'activity_index', 'battery_mv', 'source', 'quality')
-    return {**{key: getattr(sample, key) for key in keys},
-            'hardware_id': collar, 'animal_name': animal_name}
+    return {**reading_json(sample), 'hardware_id': collar, 'animal_name': animal_name}
 
 
 @router.get('/overview')
 def overview(user=Depends(current_user), db=Depends(get_db, scope='function')):
-    if not user.farm_id or not db.get(Farm, user.farm_id):
-        raise HTTPException(403, 'Seleccione un predio autorizado')
+    active_farm(db, user)
     now = datetime.now(timezone.utc)
     # An indexed lookup per device avoids loading its complete history on refresh.
     latest_id = (select(Telemetry.id).where(Telemetry.device_id == Device.id,
@@ -204,7 +197,7 @@ def overview(user=Depends(current_user), db=Depends(get_db, scope='function')):
             'enabled': device.enabled, 'latest': sample_dict(sample, device.hardware_id, animal_name) if sample else None,
             'last_position': sample_dict(fix, device.hardware_id) if fix else None,
             'age_seconds': age, 'position_age_seconds': position_age,
-            'freshness_seconds': 2 * device.interval_seconds + 30,
+            'freshness_seconds': reading_window(device.interval_seconds),
             'communication_status': 'stale' if communication == 'absent' else communication,
             'assigned_animal': {'id': animal.id, 'name': animal.name, 'diio': animal.diio} if animal else None,
             'active_alerts': active_alerts, 'group': group})
@@ -215,11 +208,9 @@ def overview(user=Depends(current_user), db=Depends(get_db, scope='function')):
 def telemetry(day: date | None = None, hardware_id: str | None = None,
               limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
               user=Depends(current_user), db=Depends(get_db, scope='function')):
-    farm = db.get(Farm, user.farm_id) if user.farm_id else None
-    if not farm:
-        raise HTTPException(403, 'Seleccione un predio autorizado')
-    day = day or datetime.now(ZoneInfo(farm.timezone)).date()
-    start, end = period(day, farm.timezone)
+    farm = active_farm(db, user)
+    day = day or today(farm.timezone)
+    start, end = day_bounds(day, farm.timezone)
     filters = [Telemetry.farm_id == farm.id, Telemetry.observed_at >= start,
                Telemetry.observed_at < end]
     if hardware_id:
@@ -239,34 +230,19 @@ def telemetry(day: date | None = None, hardware_id: str | None = None,
 @router.get('/daily')
 def daily(hardware_id: str | None = None, days: int = Query(30, ge=1, le=366),
           user=Depends(current_user), db=Depends(get_db, scope='function')):
-    farm = db.get(Farm, user.farm_id) if user.farm_id else None
-    if not farm:
-        raise HTTPException(403, 'Seleccione un predio autorizado')
-    first_day = datetime.now(ZoneInfo(farm.timezone)).date() - timedelta(days=days - 1)
-    start, _ = period(first_day, farm.timezone)
-    filters = [Telemetry.farm_id == farm.id, Telemetry.observed_at >= start]
-    if hardware_id:
-        filters.append(Device.hardware_id == hardware_id)
-    local_day = func.date(func.timezone(farm.timezone, Telemetry.observed_at))
-    rows = db.execute(select(local_day.label('day'), Device.hardware_id,
-        func.count().label('samples'), func.count().filter(and_(Telemetry.gnss_valid.is_(True), Telemetry.latitude.is_not(None), Telemetry.longitude.is_not(None))).label('positions'),
-        func.count(Telemetry.surface_temperature_c).label('temperatures'),
-        func.count().filter(Telemetry.quality['movement_state'].astext == 'moving').label('moving_samples'),
-        func.count().filter(Telemetry.quality['movement_state'].astext == 'rest').label('rest_samples'),
-        func.min(Telemetry.surface_temperature_c).label('temperature_min'),
-        func.max(Telemetry.surface_temperature_c).label('temperature_max'),
-        func.min(Telemetry.observed_at).label('first_at'), func.max(Telemetry.observed_at).label('last_at'))
-        .join(Device, Telemetry.device_id == Device.id).where(*filters)
-        .group_by(local_day, Device.hardware_id).order_by(local_day.desc(), Device.hardware_id).limit(2500)).mappings().all()
-    return {'items': [dict(row) for row in rows], 'timezone': farm.timezone}
+    farm = active_farm(db, user)
+    now = datetime.now(timezone.utc)
+    span = farm_days(None, None, farm.timezone, now=now, last_days=days)
+    # La misma consulta de la exportación «diario» del dueño: mismo origen, mismo corte, mismas cifras.
+    items = farm_telemetry.daily(db, farm, span.start_at, span.end_at, now, hardware_id=hardware_id, limit=2500)
+    return {'items': items, 'timezone': farm.timezone}
 
 
 @router.get('/receiver')
 def receiver(user=Depends(current_user), db=Depends(get_db, scope='function')):
     # Solo operadores del predio pueden consultar el estado del USB local.
-    farm = db.get(Farm, user.farm_id) if user.farm_id else None
-    if not farm or user.role not in ('owner', 'admin'):
-        raise HTTPException(403, 'Se requiere propietario y predio activo')
+    ensure(user, 'farm.manage', 'Se requiere propietario y predio activo')
+    farm = active_farm(db, user)
     if farm.environment == 'simulation':
         return {'available': False, 'connected': False, 'error': 'Predio con datos simulados'}
     config = settings()

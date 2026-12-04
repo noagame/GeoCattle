@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import quote
 from uuid import uuid4
 
 if __package__:
@@ -18,6 +17,7 @@ else:
     import docker_project
 
 ROOT = docker_project.ROOT
+private_config = docker_project.private_config
 RUNTIME = ROOT / '.runtime'
 TABLES = ('farms', 'users', 'animals', 'devices', 'assignments', 'geofences',
           'telemetry', 'events', 'audit_log', 'mfa_factors', 'request_metrics', 'schema_migrations')
@@ -121,15 +121,14 @@ class Postgres:
 
     def migrate(self, database):
         values = self.values
-        user, password = (quote(values[key], safe='') for key in ('POSTGRES_USER', 'POSTGRES_PASSWORD'))
-        host = 'database:5432' if self.command else f'127.0.0.1:{values["DB_PORT"]}'
-        url = f'postgresql+psycopg://{user}:{password}@{host}/{database}'
+        host, port = ('database', 5432) if self.command else ('127.0.0.1', values['DB_PORT'])
+        url = private_config.database_url(values, host=host, port=port, database=database)
         env = {**docker_project.command_environment(values), 'DATABASE_URL': url}
         if self.command:
             command = self.command + ['run', '--rm', '--no-deps', '--build', '-e', 'DATABASE_URL', 'migrate']
         else:
             command = [sys.executable, '-m', 'geocattle.migrate']
-            env['PYTHONPATH'] = str(ROOT / 'backend')
+            env['PYTHONPATH'] = os.pathsep.join((str(ROOT / 'backend'), str(ROOT)))
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if result.returncode:
             raise ShareError('Fallaron las migraciones o los permisos en la base temporal. Revisa el entorno de GeoCattle.')

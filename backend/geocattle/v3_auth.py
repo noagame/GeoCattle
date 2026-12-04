@@ -6,6 +6,7 @@ from pydantic import BaseModel,ConfigDict,Field
 from .db import get_db
 from .models import User,LoginSession,utcnow
 from .mirror_policy import WRITE_DENIED
+from .mirror_policy import mirror_write
 from .security import admin_login_requires_mfa, check_session_csrf, current_user,create_session,token_hash,verify_password
 from .settings import settings
 from .v3_security import (
@@ -42,6 +43,7 @@ def issue_session(db,user,response,mfa=False):
 
 
 @router.post('/mfa/verify')
+@mirror_write('local')
 def verify(body:VerifyIn,request:Request,response:Response,db=Depends(get_db,scope='function')):
     hashed = token_hash(body.challenge_token)
     pending = one(db, 'SELECT user_id FROM auth_challenges WHERE token_hash=:t', t=hashed)
@@ -113,6 +115,7 @@ def setup(body:PasswordIn,request:Request,user=Depends(current_user),db=Depends(
 
 
 @router.post('/step-up')
+@mirror_write('local')
 def stepup(body:StepIn,request:Request,user=Depends(current_user),db=Depends(get_db,scope='function')):
     lock_identity(db, user.id)
     identity=db.get(User,user.id)
@@ -135,6 +138,7 @@ def stepup(body:StepIn,request:Request,user=Depends(current_user),db=Depends(get
 
 
 @router.post('/context')
+@mirror_write('local')
 def context(body:ContextIn,request:Request,user=Depends(current_user),db=Depends(get_db,scope='function')):
     if body.farm_id is None and user.base_role!='admin':raise HTTPException(403,'Solo administrador puede usar contexto global')
     if body.farm_id is not None and str(body.farm_id) not in {str(f['id']) for f in user.farms}:raise HTTPException(403,'Predio no autorizado')

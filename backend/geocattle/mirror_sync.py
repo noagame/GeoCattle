@@ -7,11 +7,10 @@ from typing import Literal
 from uuid import UUID
 
 import httpx
-from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, Field, ValidationError
 
 from .db import SessionLocal
-from .mirror_policy import CREATE_OWNER, DRAFTS, WRITE_DENIED, kind_enabled, owner_password_cipher, write_kind
+from .mirror_policy import DRAFTS, WRITE_DENIED, kind_enabled, kind_for, unseal, write_declaration
 from .mirror_replay import Replay, replay_transport
 from .models import utcnow
 from .settings import settings
@@ -45,8 +44,10 @@ async def send_replay(app, replay, host, item, body):
 
 
 def replay_request(db, item):
-    expected = write_kind(item.method, item.path, item.body, platform_admin=item.kind == 'admin_order',
-                          veterinarian=item.kind in ('remote_change', 'draft_revision'))
+    declaration = write_declaration(item.method, item.path)
+    expected = kind_for(declaration.target if declaration else None, item.body,
+                        platform_admin=item.kind == 'admin_order',
+                        veterinarian=item.kind in ('remote_change', 'draft_revision'))
     if (expected != item.kind or not kind_enabled(item.kind)
             or (item.kind == 'support_request' and item.farm_id is not None)):
         return 403, {'detail': WRITE_DENIED}
@@ -68,12 +69,10 @@ def replay_request(db, item):
             if (previous['status'] != 'applied' or previous['kind'] != 'draft_revision'
                     or previous['actor_id'] != item.actor_id or previous['result'].get('id') != str(draft_id)):
                 return 409, {'detail': 'La revisión anterior del borrador no se aplicó', 'draft_id': str(draft_id)}
-    if item.path == CREATE_OWNER:
-        try:
-            password = owner_password_cipher().decrypt(body['password'].encode('ascii')).decode()
-        except (InvalidToken, KeyError, AttributeError, UnicodeError):
-            return 422, {'detail': 'Contraseña de la orden de alta inválida'}
-        body = {**body, 'password': password}
+    try:
+        body = unseal(declaration, body)
+    except ValueError:
+        return 422, {'detail': 'Contraseña de la orden de alta inválida'}
 
     from .main import app
 

@@ -4,7 +4,7 @@ import os
 import shutil
 from pathlib import Path
 import secrets
-from datetime import date,datetime,timedelta
+from datetime import datetime
 from typing import Literal
 from types import SimpleNamespace
 from uuid import UUID,uuid4
@@ -12,17 +12,25 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter,Depends,HTTPException,Query,Request
 from pydantic import BaseModel,ConfigDict,Field,field_validator,model_validator
 from sqlalchemy import select,text
+from . import change_requests as change_rules
+from .change_requests import (HEALTH_PRODUCT_POLICIES, PAYLOAD_MODELS, TechnicalPayload, StatusPayload,
+    ReportPayload, BatteryPayload, TreatmentPayload, HealthPayload, SchedulePayload)
 from .db import get_db
 from .gateway_detection import check_gateway_eui, ensure_node_available, lock_gateway_farm
 from .invitation_mail import invitation_url,queue_acceptance,queue_invitation
 from .mirror_api import queue_write
-from .mirror_policy import WRITE_DENIED
+from .mirror_policy import WRITE_DENIED,mirror_write
+from .mirror_reads import mark_notice_read,notice_source
 from .mirror_replay import replay_for
 from .models import User,Farm,Animal,RuleSettings,utcnow
 from .report_exports import CsvDelimiter,EXPORT_LIMIT,ExportFormat,export_response
-from .security import current_user,owner,hash_password,token_hash
+from .security import current_user,hash_password,token_hash
+from . import farm_access as access
+from .farm_period import instant_range as query_period
+from .farm_access import can,ensure,farm_scope,is_platform_admin,owner,platform_admin,team_manager
 from .settings import settings
-from .v3_security import VISIBLE_FARM_ENVIRONMENT,rows,one,execute,audit,require_step_up
+from .audit_log import audit,global_audit
+from .v3_security import VISIBLE_FARM_ENVIRONMENT,rows,one,execute
 from .v3_operation_auth import require_operation
 router=APIRouter(prefix='/api/v1/v3',tags=['Role workspaces V3'])
 class Strict(BaseModel):model_config=ConfigDict(extra='forbid')
@@ -74,53 +82,6 @@ class ChangeIn(Strict):
     expected_version:int|None=Field(default=None,ge=1)
     payload:dict
     idempotency_key:UUID
-class TechnicalPayload(Strict):
-    breed:str|None=Field(default=None,max_length=100)
-    color:str|None=Field(default=None,max_length=100)
-    sex:Literal['female','male','unknown']|None=None
-    birth_date:date|None=None
-    weight_kg:float|None=Field(default=None,gt=0,le=3000)
-    height_cm:float|None=Field(default=None,gt=0,le=300)
-class StatusPayload(Strict):status:Literal['active','missing','dead','slaughtered','retired']
-class ReportPayload(Strict):description:str=Field(min_length=1,max_length=5000)
-class BatteryPayload(Strict):
-    battery_id:str|None=Field(default=None,max_length=120)
-    result:str=Field(min_length=1,max_length=3000)
-class TreatmentPayload(Strict):
-    product_name:str=Field(min_length=1,max_length=200)
-    dose_value:float=Field(gt=0,le=100000)
-    dose_unit:str=Field(min_length=1,max_length=40)
-    route:str=Field(min_length=1,max_length=80)
-    administered_at:datetime|None=None
-    withdrawal_meat_until:date|None=None
-    withdrawal_milk_until:date|None=None
-    product_registration:str|None=None
-    batch_number:str|None=None
-    withdrawal_basis:str|None=None
-class HealthPayload(Strict):
-    event_type:Literal['examination','vaccination','antibiotic','pathology','diagnosis','procedure','injury','death','observation']
-    description:str=Field(min_length=1,max_length=5000)
-    operation:Literal['record','correct','void']='record'
-    target_event_id:UUID|None=None
-    occurred_at:datetime|None=None
-    diagnosis:str|None=Field(default=None,max_length=5000)
-    treatments:list[TreatmentPayload]=Field(default_factory=list,max_length=20)
-    @model_validator(mode='after')
-    def target(self):
-        if (self.operation=='record') != (self.target_event_id is None):raise ValueError('Corrección/anulación requiere evento original; registro nuevo no lo admite')
-        return self
-class SchedulePayload(Strict):
-    kind:Literal['vaccination','antibiotic','checkup']
-    description:str=Field(min_length=1,max_length=3000)
-    due_at:datetime
-    operation:Literal['plan','replace','cancel','complete']='plan'
-    target_schedule_id:UUID|None=None
-    completed_event_id:UUID|None=None
-    @model_validator(mode='after')
-    def target(self):
-        if (self.operation=='plan') != (self.target_schedule_id is None):raise ValueError('Operación de agenda requiere plan original')
-        if (self.operation=='complete') != (self.completed_event_id is not None):raise ValueError('Completar requiere evento sanitario administrado')
-        return self
 class GatewayIn(Strict):
     gateway_eui:str=Field(pattern=r'^[0-9a-fA-F]{16}$')
     name:str=Field(min_length=1,max_length=150)
@@ -157,16 +118,6 @@ class GatewayArchiveIn(Strict):
 
 
 def listing(data):return {'items':data,'total':len(data)}
-def admin(request:Request,user=Depends(current_user)):
-    if user.base_role!='admin':
-        detail = WRITE_DENIED if settings().mirror_mode == 'replica' and request.method != 'GET' else 'Se requiere administrador de plataforma'
-        raise HTTPException(403,detail)
-    return user
-
-def farm_scope(user):
-    if not user.farm_id:raise HTTPException(409,'Selecciona un predio autorizado para continuar')
-    return user.farm_id
-
 def owned_account(db,user):
     result=one(db,'SELECT * FROM owner_accounts WHERE owner_user_id=:u AND active FOR UPDATE',u=user.id)
     if not result:raise HTTPException(403,'Cuenta de dueño no disponible')
@@ -180,13 +131,6 @@ def active_holding(db,animal_id,farm_id):
     if not result:raise HTTPException(403,'Animal sin permanencia vigente en este predio')
     return result
 
-def scoped(db,table,ident,user,lock=False):
-    assert table in ('farms','farm_memberships','trust_grants','change_requests','gateways','animals','devices','health_events','health_schedules')
-    key='id' if table=='farms' else 'farm_id'
-    result=one(db,f'SELECT * FROM {table} WHERE id=:i AND {key}=:f'+(' FOR UPDATE' if lock else ''),i=ident,f=farm_scope(user))
-    if not result:raise HTTPException(403,'Recurso no autorizado en este predio')
-    return result
-
 def notify(db,farm_id,recipient,message,request_id=None,schedule_id=None):
     execute(db,"INSERT INTO notifications(id,farm_id,recipient_id,request_id,schedule_id,channel,status,message,next_attempt_at,created_at) VALUES(:i,:f,:u,:r,:s,'in_app','pending',:m,now(),now())",i=uuid4(),f=farm_id,u=recipient,r=request_id,s=schedule_id,m=message)
 
@@ -194,7 +138,6 @@ def owner_id(db,farm_id):
     result=one(db,'SELECT a.owner_user_id FROM farms f JOIN owner_accounts a ON a.id=f.account_id WHERE f.id=:f',f=farm_id)
     return result['owner_user_id'] if result else None
 
-def global_audit(db,user,*args,**kwargs):audit(db,SimpleNamespace(id=user.id,farm_id=None),*args,**kwargs)
 
 
 @router.get('/profile')
@@ -241,10 +184,11 @@ def settings_env():
     return settings().visible_farm_environment
 
 @router.get('/admin/owners')
-def owners(user=Depends(admin),db=Depends(get_db,scope='function')):
+def owners(user=Depends(platform_admin),db=Depends(get_db,scope='function')):
     return listing(rows(db,'SELECT a.*,u.email,u.username,u.full_name,u.active AS user_active FROM owner_accounts a JOIN users u ON u.id=a.owner_user_id ORDER BY a.created_at DESC'))
 @router.post('/admin/owners',status_code=201)
-def create_owner(body:OwnerIn,request:Request,user=Depends(admin),db=Depends(get_db,scope='function')):
+@mirror_write('admin_order', sealed=('password',))
+def create_owner(body:OwnerIn,request:Request,user=Depends(platform_admin),db=Depends(get_db,scope='function')):
     queued = queue_write(request, db, user, body)
     if queued is not None:
         return queued
@@ -255,7 +199,8 @@ def create_owner(body:OwnerIn,request:Request,user=Depends(admin),db=Depends(get
     global_audit(db,user,'create_owner','owner_account',ident,after={'email':email,'max_farms':body.max_farms})
     return {'id':ident,'owner_user_id':identity.id,'email':email,'full_name':body.full_name,'max_farms':body.max_farms,'active':True}
 @router.patch('/admin/owners/{ident}')
-def change_owner(ident:UUID,body:OwnerPatch,request:Request,user=Depends(admin),db=Depends(get_db,scope='function')):
+@mirror_write('admin_order')
+def change_owner(ident:UUID,body:OwnerPatch,request:Request,user=Depends(platform_admin),db=Depends(get_db,scope='function')):
     queued = queue_write(request, db, user, body)
     if queued is not None:
         return queued
@@ -275,10 +220,11 @@ def change_owner(ident:UUID,body:OwnerPatch,request:Request,user=Depends(admin),
     global_audit(db,user,'update_owner','owner_account',ident,after=body.model_dump(exclude_unset=True))
     return one(db,'SELECT * FROM owner_accounts WHERE id=:i',i=ident)
 @router.get('/admin/users')
-def admin_users(user=Depends(admin),db=Depends(get_db,scope='function')):
+def admin_users(user=Depends(platform_admin),db=Depends(get_db,scope='function')):
     return listing(rows(db,'SELECT id,username,email,full_name,phone,role,active FROM users ORDER BY username LIMIT 500'))
 @router.patch('/admin/users/{ident}')
-def change_user(ident:UUID,body:OwnerPatch,request:Request,user=Depends(admin),db=Depends(get_db,scope='function')):
+@mirror_write('admin_order')
+def change_user(ident:UUID,body:OwnerPatch,request:Request,user=Depends(platform_admin),db=Depends(get_db,scope='function')):
     queued = queue_write(request, db, user, body)
     if queued is not None:
         return queued
@@ -292,7 +238,8 @@ def change_user(ident:UUID,body:OwnerPatch,request:Request,user=Depends(admin),d
     global_audit(db,user,'update_user','user',ident,after=body.model_dump(exclude_unset=True))
     return {'id':ident,'active':target.active,'full_name':target.full_name}
 @router.post('/admin/users/{ident}/owner')
-def convert_to_owner(ident:UUID,body:OwnerConversion,request:Request,user=Depends(admin),db=Depends(get_db,scope='function')):
+@mirror_write('admin_order')
+def convert_to_owner(ident:UUID,body:OwnerConversion,request:Request,user=Depends(platform_admin),db=Depends(get_db,scope='function')):
     # Same identity, new base role: farm memberships and authored history stay untouched.
     queued = queue_write(request, db, user, body)
     if queued is not None:
@@ -314,16 +261,9 @@ def convert_to_owner(ident:UUID,body:OwnerConversion,request:Request,user=Depend
     global_audit(db,user,'convert_to_owner','user',ident,before={'role':target['role']},
                  after={'role':'owner','owner_account_id':str(account_id),'max_farms':body.max_farms})
     return {'id':ident,'role':'owner','owner_account_id':account_id,'max_farms':body.max_farms}
-def query_period(start,end,days,now):
-    if start and (start.tzinfo is None or start.utcoffset() is None):raise HTTPException(422,'Inicio requiere zona horaria')
-    if end and (end.tzinfo is None or end.utcoffset() is None):raise HTTPException(422,'Fin requiere zona horaria')
-    end=end or now
-    start=start or end-timedelta(days=days)
-    if start>=end or end-start>timedelta(days=366):raise HTTPException(422,'El período debe ser positivo y no superar 366 días')
-    return start,end
 
 @router.get('/admin/kpis')
-def kpis(account_id:UUID|None=None,farm_id:UUID|None=None,start:datetime|None=None,end:datetime|None=None,user=Depends(admin),db=Depends(get_db,scope='function')):
+def kpis(account_id:UUID|None=None,farm_id:UUID|None=None,start:datetime|None=None,end:datetime|None=None,user=Depends(platform_admin),db=Depends(get_db,scope='function')):
     now=utcnow()
     alert_start,alert_end=query_period(start,end,30,now)
     usage_start,usage_end=query_period(start,end,1,now)
@@ -353,9 +293,9 @@ def kpis(account_id:UUID|None=None,farm_id:UUID|None=None,start:datetime|None=No
       'accounts':rows(db,'SELECT id,display_name FROM owner_accounts ORDER BY display_name,id')}
 AUDIT_EXPORT_COLUMNS=('Fecha','Actor','Usuario','Entidad','Identificador','Acción','Predio','Estado anterior','Estado posterior')
 def audit_filters(user,q,actor_id,action,entity,farm_id,start,end):
-    if user.role not in ('admin','owner'):raise HTTPException(403,'Sin permiso de auditoría')
+    ensure(user,'audit.read')
     predicates=[];p={}
-    if user.role!='admin':
+    if not can(user,'audit.platform'):
         if farm_id and farm_id!=farm_scope(user):raise HTTPException(403,'Predio no autorizado')
         farm_id=farm_scope(user)
         predicates.extend(["a.object_type<>'account_request'", "a.action<>'account_closure_requested'"])
@@ -397,8 +337,7 @@ def export_audits(format:ExportFormat='xlsx',delimiter:CsvDelimiter='comma',user
                                format=format,filename='geocattle-auditoria',title='Auditoría',zone=zone,metadata=metadata,delimiter=delimiter)
 
 @router.get('/invitations')
-def invitations(request:Request,view:Literal['main','expired']|None=None,user=Depends(owner),db=Depends(get_db,scope='function')):
-    require_step_up(request)
+def invitations(view:Literal['main','expired']|None=None,user=Depends(team_manager),db=Depends(get_db,scope='function')):
     return listing(rows(db,"""WITH farm_invitations AS (
         SELECT i.id,i.email,i.role_code,i.expires_at,i.accepted_at,i.revoked_at,i.created_at,
           coalesce(sent.status,'manual') AS email_status, confirmation.status AS acceptance_email_status,
@@ -420,7 +359,7 @@ def invitations(request:Request,view:Literal['main','expired']|None=None,user=De
       ORDER BY created_at DESC,id DESC LIMIT 100""",farm_id=farm_scope(user),view=view))
 @router.post('/invitations',status_code=201)
 def invite(body:InviteIn,request:Request,user=Depends(owner),db=Depends(get_db,scope='function')):
-    if user.role!='owner':raise HTTPException(403,'Solo el dueño del predio puede invitar colaboradores; soporte administra los ya incorporados')
+    ensure(user,'team.invite')
     require_operation(request,db,user,body.model_dump(mode='json',exclude_unset=True));farm_id=farm_scope(user);token=secrets.token_urlsafe(40);ident=uuid4()
     email = body.email.lower().strip()
     execute(db,"INSERT INTO invitations(id,farm_id,email,role_code,token_hash,invited_by,expires_at) VALUES(:i,:f,:e,:r,:t,:u,now()+interval '48 hours')",i=ident,f=farm_id,e=email,r=body.role_code,t=token_hash(token),u=user.id)
@@ -476,12 +415,11 @@ def enrol(body:EnrolIn,request:Request,db=Depends(get_db,scope='function')):
         queue_acceptance(db,item)
     return {'enrolled':True,'username':target.username}
 @router.get('/memberships')
-def members(request:Request,user=Depends(owner),db=Depends(get_db,scope='function')):
-    require_step_up(request)
+def members(user=Depends(team_manager),db=Depends(get_db,scope='function')):
     return listing(rows(db,"SELECT m.*,u.full_name,u.email,u.username,(m.valid_to IS NULL OR m.valid_to>now()) AND m.valid_from<=now() AS active FROM farm_memberships m JOIN users u ON u.id=m.user_id WHERE m.farm_id=:f ORDER BY m.valid_from DESC LIMIT 100",f=farm_scope(user)))
 @router.patch('/memberships/{ident}')
 def update_member(ident:UUID,body:MembershipPatch,request:Request,user=Depends(owner),db=Depends(get_db,scope='function')):
-    require_operation(request,db,user,body.model_dump(mode='json',exclude_unset=True));member=scoped(db,'farm_memberships',ident,user,True)
+    require_operation(request,db,user,body.model_dump(mode='json',exclude_unset=True));member=access.record(db,'farm_memberships',ident,user,True)
     if member['role_code']=='owner' or member['user_id']==user.id:raise HTTPException(403,'Este formulario no modifica al dueño')
     if member['valid_to'] is not None:raise HTTPException(409,'Membresía cerrada; envía una nueva invitación')
     execute(db,'UPDATE farm_memberships SET valid_to=now() WHERE id=:i',i=ident)
@@ -496,7 +434,7 @@ def trust(user=Depends(owner),db=Depends(get_db,scope='function')):
     return listing(rows(db,"SELECT t.*,u.full_name,u.email,t.valid_to AS revoked_at FROM trust_grants t JOIN farm_memberships m ON m.id=t.membership_id JOIN users u ON u.id=m.user_id WHERE t.farm_id=:f ORDER BY t.valid_from DESC LIMIT 100",f=farm_scope(user)))
 @router.post('/trust',status_code=201)
 def grant(body:TrustIn,request:Request,user=Depends(owner),db=Depends(get_db,scope='function')):
-    require_operation(request,db,user,body.model_dump(mode='json',exclude_unset=True));member=scoped(db,'farm_memberships',body.membership_id,user,True)
+    require_operation(request,db,user,body.model_dump(mode='json',exclude_unset=True));member=access.record(db,'farm_memberships',body.membership_id,user,True)
     if member['role_code'] not in ('worker','operator') or member['valid_to'] is not None:raise HTTPException(422,'Selecciona un trabajador con membresía vigente')
     ident=uuid4();execute(db,'INSERT INTO trust_grants(id,farm_id,membership_id,action,granted_by) VALUES(:i,:f,:m,:a,:u)',i=ident,f=user.farm_id,m=body.membership_id,a=body.action,u=user.id)
     audit(db,user,'trust_granted','trust_grant',ident,after=body.model_dump(mode='json'))
@@ -504,7 +442,7 @@ def grant(body:TrustIn,request:Request,user=Depends(owner),db=Depends(get_db,sco
     return {'id':ident,**body.model_dump()}
 @router.delete('/trust/{ident}',status_code=204)
 def revoke(ident:UUID,request:Request,user=Depends(owner),db=Depends(get_db,scope='function')):
-    require_operation(request,db,user,{});item=scoped(db,'trust_grants',ident,user,True)
+    require_operation(request,db,user,{});item=access.record(db,'trust_grants',ident,user,True)
     if item['valid_to'] is None:execute(db,'UPDATE trust_grants SET valid_to=now() WHERE id=:i',i=ident)
     audit(db,user,'trust_revoked','trust_grant',ident)
 
@@ -512,7 +450,7 @@ def revoke(ident:UUID,request:Request,user=Depends(owner),db=Depends(get_db,scop
 def change_rows(db,user,ident=None,status=None,limit=100,offset=0):
     where='r.farm_id=:f'
     args={'f':farm_scope(user)}
-    if user.role not in ('owner','admin'):where+=' AND r.requested_by=:u';args['u']=user.id
+    if not can(user,'changes.review'):where+=' AND r.requested_by=:u';args['u']=user.id
     if ident is not None:
         where+=' AND r.id=:id'
         args['id']=ident
@@ -544,20 +482,14 @@ def change_detail(ident:UUID,user=Depends(current_user),db=Depends(get_db,scope=
         raise HTTPException(404, 'Solicitud no disponible en este predio')
     return items[0]
 
-def normalized_payload(action,payload):
-    from pydantic import ValidationError
-    cls={'animal_profile':TechnicalPayload,'animal_status':StatusPayload,'animal_report':ReportPayload,'battery_replacement':BatteryPayload,'health_record':HealthPayload,'health_schedule':SchedulePayload}[action]
-    try:obj=cls.model_validate(payload)
-    except ValidationError as error:raise HTTPException(422,'; '.join(e['msg'] for e in error.errors()))
-    if isinstance(obj,TechnicalPayload) and not obj.model_fields_set:raise HTTPException(422,'Indica al menos un dato técnico')
-    for value in obj.model_dump().values():
-        if isinstance(value,datetime) and value.tzinfo is None:raise HTTPException(422,'Las fechas requieren zona horaria')
-    if isinstance(obj,TechnicalPayload) and obj.birth_date and obj.birth_date>utcnow().date():raise HTTPException(422,'Nacimiento no puede estar en el futuro')
-    if isinstance(obj,HealthPayload):
-        if obj.occurred_at and obj.occurred_at>utcnow()+timedelta(minutes=5):raise HTTPException(422,'Un evento ocurrido no puede estar en el futuro')
-        for treatment in obj.treatments:
-            if treatment.administered_at and (treatment.administered_at.tzinfo is None or treatment.administered_at>utcnow()+timedelta(minutes=5)):raise HTTPException(422,'La administración requiere fecha real con zona')
-    return obj.model_dump(mode='json',exclude_unset=True)
+def checked_change(result):
+    if isinstance(result, change_rules.Rejection):
+        raise HTTPException(result.status_code, result.detail)
+    return result
+
+
+def normalized_payload(action, payload):
+    return checked_change(change_rules.normalized_payload(action, payload, now=utcnow()))
 
 
 def lock_change(db,key):
@@ -565,119 +497,123 @@ def lock_change(db,key):
     execute(db,'SELECT pg_advisory_xact_lock(hashtextextended(:key,0))',key=key)
 
 
-HEALTH_PRODUCT_POLICIES = {
-    'vaccination': {'required': True, 'routes': ('Intramuscular', 'Subcutánea', 'Intranasal')},
-    'antibiotic': {'required': True, 'routes': ('Intramuscular', 'Subcutánea', 'Intravenosa', 'Intramamaria', 'Oral')},
-    'procedure': {'required': False, 'routes': None},
-}
-
-
 @router.get('/health/product-policies')
 def health_product_policies(_user=Depends(current_user)):
     return HEALTH_PRODUCT_POLICIES
 
 
-def validate_health_products(db, payload, farm_id, holding_id):
-    event_type = payload['event_type']
-    treatments = payload.get('treatments', [])
-    policy = HEALTH_PRODUCT_POLICIES.get(event_type) if payload.get('operation') != 'void' else None
-    if policy is None:
-        if treatments:
-            raise HTTPException(422, 'Este registro sanitario no admite productos administrados')
-        return
-    if policy['required'] and not treatments:
-        raise HTTPException(422, 'Registra al menos un producto aplicado para este tipo de evento')
-    if any(not t['product_name'].strip() or not t['route'].strip() or not t['dose_unit'].strip() for t in treatments):
-        raise HTTPException(422, 'Completa el nombre, la unidad de dosis y la vía de cada producto')
-    if not policy['routes']:
-        return
+def original_health_event(db, *, target, farm_id, holding_id):
+    event = one(db, """SELECT e.event_type,e.recorded_by,e.operation,
+            EXISTS (SELECT 1 FROM health_events n WHERE n.target_event_id=e.id) AS superseded
+        FROM health_events e WHERE e.id=:target AND e.farm_id=:farm_id AND e.animal_holding_id=:holding_id""",
+        target=target, farm_id=farm_id, holding_id=holding_id)
+    return change_rules.OriginalEvent(**event) if event else None
 
-    allowed_routes = {route.casefold() for route in policy['routes']}
-    unlisted = {(t['product_name'], t['route']) for t in treatments if t['route'].strip().casefold() not in allowed_routes}
-    if not unlisted:
+
+def check_health_products(db, action, payload, farm_id, holding_id):
+    if action != 'health_record':
         return
-    if event_type == 'vaccination' and any(route.strip().casefold() == 'oral' for _, route in unlisted):
-        raise HTTPException(422, 'Selecciona una vía de administración de la lista para la vacunación')
-    # Keep an unchanged historical product route when correcting the same event type.
-    target = payload.get('target_event_id')
-    if payload.get('operation') == 'correct' and target:
-        original = rows(db, """SELECT t.product_name,t.route FROM health_treatments t
-            JOIN health_events e ON t.health_event_id=e.id AND t.farm_id=e.farm_id
-            WHERE e.id=:e AND e.farm_id=:f AND e.animal_holding_id=:h AND e.event_type=:kind""",
-            e=target,f=farm_id,h=holding_id,kind=event_type)
-        unlisted.difference_update((t['product_name'], t['route']) for t in original)
-    if unlisted:
-        raise HTTPException(422, 'Selecciona una vía de administración de la lista para este tipo de evento')
+    target = change_rules.historical_target(payload)
+    historical = rows(db, """SELECT t.product_name,t.route FROM health_treatments t
+        JOIN health_events e ON t.health_event_id=e.id AND t.farm_id=e.farm_id
+        WHERE e.id=:e AND e.farm_id=:f AND e.animal_holding_id=:h AND e.event_type=:kind""",
+        e=target, f=farm_id, h=holding_id, kind=payload['event_type']) if target else []
+    checked_change(change_rules.validate_health_products(payload, ((t['product_name'], t['route']) for t in historical)))
+
+
+def validate_health_products(db, payload, farm_id, holding_id):
+    return check_health_products(db, 'health_record', payload, farm_id, holding_id)
+
+
+def application_facts(db, request_row):
+    action, payload = request_row['action'], request_row['payload']
+    scope = {'farm_id': request_row['farm_id'], 'holding_id': request_row['animal_holding_id']}
+    if action == 'health_record' and (target := payload.get('target_event_id')):
+        original = original_health_event(db, target=target, **scope)
+        membership_id = request_row['membership_id']
+        member = one(db, 'SELECT role_code FROM farm_memberships WHERE id=:i', i=membership_id) if membership_id else None
+        return {'original': original, 'requester_id': request_row['requested_by'],
+                'requester_role': member['role_code'] if member else None}
+    if action == 'health_schedule':
+        target = payload.get('target_schedule_id')
+        schedule = one(db, """SELECT s.kind,s.operation,
+                EXISTS (SELECT 1 FROM health_schedules n WHERE n.target_schedule_id=s.id) AS superseded
+            FROM health_schedules s WHERE s.id=:target AND s.farm_id=:farm_id AND s.animal_holding_id=:holding_id""",
+            target=target, **scope) if target else None
+        completed = payload.get('completed_event_id')
+        evidence = one(db, """SELECT event_type FROM effective_health_events
+            WHERE id=:completed AND farm_id=:farm_id AND animal_holding_id=:holding_id""",
+            completed=completed, **scope) if completed else None
+        return {'schedule': change_rules.SchedulePlan(**schedule) if schedule else None,
+                'evidence_type': evidence['event_type'] if evidence else None}
+    return {}
+
+
+def persist_application(db, r, actor, animal, plan):
+    entity_id = animal.id if plan.entity_type == 'animals' else uuid4()
+    common = {'id': entity_id, 'farm_id': r['farm_id'], 'holding_id': r['animal_holding_id'],
+              'request_id': r['id'], 'author_id': r['requested_by']}
+    match plan.entity_type:
+        case 'animals':
+            for name, value in plan.animal_updates.items():
+                setattr(animal, name, value)
+            if plan.measurements is not None:
+                execute(db, """INSERT INTO animal_measurements
+                    (id,farm_id,animal_holding_id,animal_id,request_id,weight_kg,height_cm)
+                    VALUES(:measurement_id,:farm_id,:holding_id,:id,:request_id,:weight_kg,:height_cm)""",
+                    **common, measurement_id=uuid4(), **plan.measurements)
+            if plan.close_assignments:
+                execute(db, 'UPDATE assignments SET valid_to=now() WHERE animal_id=:a AND valid_to IS NULL', a=animal.id)
+                execute(db, 'UPDATE pasture_assignments SET valid_to=now() WHERE animal_id=:a AND valid_to IS NULL', a=animal.id)
+        case 'animal_reports':
+            execute(db, """INSERT INTO animal_reports(id,farm_id,animal_holding_id,request_id,description)
+                VALUES(:id,:farm_id,:holding_id,:request_id,:description)""", **common, **plan.values)
+        case 'maintenance':
+            access.record(db, 'devices', r['device_id'], actor, True)
+            execute(db, """INSERT INTO maintenance
+                (id,farm_id,device_id,request_id,responsible_id,kind,battery_id,result,at)
+                VALUES(:id,:farm_id,:device_id,:request_id,:author_id,'replacement',:battery_id,:result,now())""",
+                **common, device_id=r['device_id'], **plan.values)
+        case 'health_events':
+            execute(db, """INSERT INTO health_events
+                (id,farm_id,animal_holding_id,request_id,event_type,operation,target_event_id,occurred_at,recorded_by,description,diagnosis)
+                VALUES(:id,:farm_id,:holding_id,:request_id,:event_type,:operation,:target_event_id,:occurred_at,:author_id,:description,:diagnosis)""",
+                **common, **plan.values)
+            for treatment in plan.treatments:
+                execute(db, """INSERT INTO health_treatments
+                    (id,farm_id,health_event_id,product_name,product_registration,batch_number,dose_value,dose_unit,route,
+                     administered_at,withdrawal_meat_until,withdrawal_milk_until,withdrawal_basis)
+                    VALUES(:id,:farm_id,:event_id,:product_name,:product_registration,:batch_number,:dose_value,:dose_unit,:route,
+                           :administered_at,:withdrawal_meat_until,:withdrawal_milk_until,:withdrawal_basis)""",
+                    id=uuid4(), farm_id=r['farm_id'], event_id=entity_id, **treatment)
+        case 'health_schedules':
+            execute(db, """INSERT INTO health_schedules
+                (id,farm_id,animal_holding_id,request_id,kind,description,due_at,operation,target_schedule_id,completed_event_id,created_by)
+                VALUES(:id,:farm_id,:holding_id,:request_id,:kind,:description,:due_at,:operation,:target_schedule_id,:completed_event_id,:author_id)""",
+                **common, **plan.values)
+    if animal:
+        animal.version += 1
+        db.flush()
+    return entity_id
 
 
 def apply_change(db,r,actor,decision,reason=None,trust_id=None):
     # Parent animal lock serializes all clinical/profile updates and optimistic versions.
-    animal=None
+    animal = holding = None
     if r['animal_id']:
-        animal=db.scalar(select(Animal).where(Animal.id==r['animal_id'],Animal.farm_id==r['farm_id']).with_for_update())
-        if not animal:raise HTTPException(403,'Animal fuera del predio')
-        if r['expected_version'] is not None and animal.version!=r['expected_version']:raise HTTPException(409,'La ficha cambió; reformula o rechaza la solicitud sin sobrescribir datos')
-        h=active_holding(db,animal.id,r['farm_id'])
-        if h['id']!=r['animal_holding_id']:raise HTTPException(409,'La permanencia cambió desde la propuesta')
+        animal = db.scalar(select(Animal).where(Animal.id == r['animal_id'], Animal.farm_id == r['farm_id']).with_for_update())
+        if not animal:
+            raise HTTPException(403, 'Animal fuera del predio')
+        checked_change(change_rules.application_version_error(r['expected_version'], animal.version))
+        holding = active_holding(db, animal.id, r['farm_id'])
+        checked_change(change_rules.holding_error(r['animal_holding_id'], holding['id']))
+    now = utcnow()
+    plan = checked_change(change_rules.plan_application(
+        r['action'], r['payload'], now=now, holding=holding, **application_facts(db, r),
+    ))
     execute(db,'INSERT INTO change_decisions(request_id,decided_by,decision,trust_grant_id,reason) VALUES(:r,:u,:d,:t,:n)',r=r['id'],u=actor.id,d=decision,t=trust_id,n=reason)
-    p=r['payload'];entity_id=uuid4();entity_type=r['action']
-    common={'i':entity_id,'f':r['farm_id'],'h':r['animal_holding_id'],'a':r['animal_id'],'r':r['id'],'u':r['requested_by']}
-    if r['action']=='animal_profile':
-        for k in ('breed','color','sex','birth_date'):
-            if k in p:
-                if k=='sex' and p[k] is None:raise HTTPException(422,'Sexo no puede ser nulo')
-                setattr(animal,k,date.fromisoformat(p[k]) if k=='birth_date' and p[k] else p[k])
-        if p.get('weight_kg') or p.get('height_cm'):
-            execute(db,'INSERT INTO animal_measurements(id,farm_id,animal_holding_id,animal_id,request_id,weight_kg,height_cm) VALUES(:i,:f,:h,:a,:r,:w,:c)',**common,w=p.get('weight_kg'),c=p.get('height_cm'))
-        entity_id=animal.id;entity_type='animals'
-    elif r['action']=='animal_status':
-        animal.status=p['status']
-        if p['status'] in ('dead','slaughtered','retired'):
-            animal.enabled=False
-            execute(db,'UPDATE assignments SET valid_to=now() WHERE animal_id=:a AND valid_to IS NULL',a=animal.id)
-            execute(db,'UPDATE pasture_assignments SET valid_to=now() WHERE animal_id=:a AND valid_to IS NULL',a=animal.id)
-        elif p['status']=='active':animal.enabled=True
-        entity_id=animal.id;entity_type='animals'
-    elif r['action']=='animal_report':
-        execute(db,'INSERT INTO animal_reports(id,farm_id,animal_holding_id,request_id,description) VALUES(:i,:f,:h,:r,:d)',**common,d=p['description']);entity_type='animal_reports'
-    elif r['action']=='battery_replacement':
-        scoped(db,'devices',r['device_id'],actor,True)
-        execute(db,"INSERT INTO maintenance(id,farm_id,device_id,request_id,responsible_id,kind,battery_id,result,at) VALUES(:i,:f,:d,:r,:u,'replacement',:b,:n,now())",**common,d=r['device_id'],b=p.get('battery_id'),n=p['result']);entity_type='maintenance'
-    elif r['action']=='health_record':
-        target=p.get('target_event_id');occurred=p.get('occurred_at') or utcnow().isoformat()
-        at=datetime.fromisoformat(occurred)
-        h=one(db,'SELECT * FROM animal_holdings WHERE id=:i',i=r['animal_holding_id'])
-        if at<h['valid_from'] or h['valid_to'] and at>=h['valid_to']:raise HTTPException(422,'Evento fuera de la permanencia del animal')
-        if target:
-            old=one(db,'SELECT * FROM health_events WHERE id=:i AND farm_id=:f AND animal_holding_id=:h',i=target,f=r['farm_id'],h=r['animal_holding_id'])
-            if not old or one(db,'SELECT id FROM health_events WHERE target_event_id=:i',i=target):raise HTTPException(409,'Evento original ajeno o ya sustituido')
-            author_member=one(db,'SELECT role_code FROM farm_memberships WHERE id=:i',i=r['membership_id']) if r['membership_id'] else None
-            if author_member and author_member['role_code'] in ('worker','operator') and (old['event_type'] not in ('vaccination','antibiotic','observation') or old['recorded_by']!=r['requested_by']):raise HTTPException(403,'El trabajador solo puede corregir sus propios reportes sanitarios permitidos')
-            if old['operation']=='void':raise HTTPException(409,'No se corrige una anulación; crea un registro documentado nuevo')
-        execute(db,'INSERT INTO health_events(id,farm_id,animal_holding_id,request_id,event_type,operation,target_event_id,occurred_at,recorded_by,description,diagnosis) VALUES(:i,:f,:h,:r,:e,:o,:t,:at,:u,:d,:diag)',**common,e=p['event_type'],o=p.get('operation','record'),t=target,at=at,d=p['description'],diag=p.get('diagnosis'))
-        for treatment in p.get('treatments',[]):
-            execute(db,'INSERT INTO health_treatments(id,farm_id,health_event_id,product_name,product_registration,batch_number,dose_value,dose_unit,route,administered_at,withdrawal_meat_until,withdrawal_milk_until,withdrawal_basis) VALUES(:i,:f,:e,:n,:reg,:b,:d,:unit,:route,:at,:meat,:milk,:basis)',i=uuid4(),f=r['farm_id'],e=entity_id,n=treatment['product_name'],reg=treatment.get('product_registration'),b=treatment.get('batch_number'),d=treatment['dose_value'],unit=treatment['dose_unit'],route=treatment['route'],at=datetime.fromisoformat(treatment['administered_at']) if treatment.get('administered_at') else at,meat=date.fromisoformat(treatment['withdrawal_meat_until']) if treatment.get('withdrawal_meat_until') else None,milk=date.fromisoformat(treatment['withdrawal_milk_until']) if treatment.get('withdrawal_milk_until') else None,basis=treatment.get('withdrawal_basis'))
-        entity_type='health_events'
-    elif r['action']=='health_schedule':
-        target=p.get('target_schedule_id');completed=p.get('completed_event_id')
-        plan = None
-        if target:
-            plan=one(db,'SELECT * FROM health_schedules WHERE id=:i AND farm_id=:f AND animal_holding_id=:h',i=target,f=r['farm_id'],h=r['animal_holding_id'])
-            if not plan or plan['operation'] not in ('plan','replace') or one(db,'SELECT id FROM health_schedules WHERE target_schedule_id=:i',i=target):
-                raise HTTPException(409,'Selecciona una atención vigente del mismo bovino')
-        if completed:
-            if not plan or p['kind'] != plan['kind']:
-                raise HTTPException(422, 'Conserva el tipo de la atención al completarla')
-            evidence = one(db, """SELECT event_type FROM effective_health_events
-                WHERE id=:i AND farm_id=:f AND animal_holding_id=:h""",
-                i=completed, f=r['farm_id'], h=r['animal_holding_id'])
-            if not evidence:
-                raise HTTPException(422, 'Selecciona un evento sanitario efectivo del mismo bovino')
-            if plan['kind'] in ('vaccination', 'antibiotic') and evidence['event_type'] != plan['kind']:
-                raise HTTPException(422, 'El evento sanitario debe corresponder al tipo de atención planificada')
-        execute(db,'INSERT INTO health_schedules(id,farm_id,animal_holding_id,request_id,kind,description,due_at,operation,target_schedule_id,completed_event_id,created_by) VALUES(:i,:f,:h,:r,:k,:d,:at,:o,:t,:e,:u)',**common,k=p['kind'],d=p['description'],at=datetime.fromisoformat(p['due_at']),o=p.get('operation','plan'),t=target,e=completed)
-        entity_type='health_schedules'
-    if animal:animal.version+=1;db.flush()
+    entity_id = persist_application(db, r, actor, animal, plan)
+    entity_type = plan.entity_type
     execute(db,'INSERT INTO change_applications(request_id,entity_type,entity_id) VALUES(:r,:k,:i)',r=r['id'],k=entity_type,i=entity_id)
     audit(db,actor,'change_applied',entity_type,entity_id,after={'request_id':str(r['id']),'action':r['action'],'decision':decision})
     recipient=owner_id(db,r['farm_id'])
@@ -686,6 +622,7 @@ def apply_change(db,r,actor,decision,reason=None,trust_id=None):
     return {'id':r['id'],'status':'applied','decision':decision,'entity_id':entity_id,'entity_type':entity_type}
 
 @router.post('/changes',status_code=201,name='submit')
+@mirror_write('change')
 def submit_change(body:ChangeIn,request:Request,user=Depends(current_user),db=Depends(get_db,scope='function')):
     if settings().mirror_mode == 'replica' and user.base_role == 'admin':
         farm_scope(user)
@@ -701,13 +638,10 @@ def submit_change(body:ChangeIn,request:Request,user=Depends(current_user),db=De
 
 def submit(body: ChangeIn, user, db, *, remote=False):
     farm_id=farm_scope(user)
-    if user.role not in ('admin','owner','worker','veterinarian'):raise HTTPException(403,'Sin permiso para proponer cambios')
-    allowed={'worker':{'animal_status','animal_report','health_record','battery_replacement'},'veterinarian':{'animal_profile','health_record','health_schedule'}}
-    if user.role in allowed and body.action not in allowed[user.role]:raise HTTPException(403,'Acción no permitida para tu perfil')
+    ensure(user,'changes.propose')
+    checked_change(change_rules.action_error(user.role, body.action))
     p=normalized_payload(body.action,body.payload)
-    if user.role=='worker' and body.action=='health_record':
-        if p['event_type'] not in ('vaccination','antibiotic','observation'):raise HTTPException(403,'El trabajador reporta hechos administrados; diagnósticos requieren veterinario')
-        if p.get('diagnosis'):raise HTTPException(403,'El trabajador no registra diagnósticos')
+    checked_change(change_rules.worker_report_error(user.role, body.action, p))
     lock_change(db,f'geocattle:change-submission:{user.id}:{body.idempotency_key}')
     old=one(db,'SELECT * FROM change_requests WHERE requested_by=:u AND idempotency_key=:k',u=user.id,k=body.idempotency_key)
     if old:
@@ -717,37 +651,38 @@ def submit(body: ChangeIn, user, db, *, remote=False):
     holding=None;animal=None
     if body.action=='battery_replacement':
         if not body.device_id:raise HTTPException(422,'Selecciona módulo')
-        scoped(db,'devices',body.device_id,user,True)
+        access.record(db,'devices',body.device_id,user,True)
     else:
         if not body.animal_id:raise HTTPException(422,'Selecciona bovino')
         animal=db.scalar(select(Animal).where(Animal.id==body.animal_id,Animal.farm_id==farm_id).with_for_update())
         if not animal:raise HTTPException(403,'Animal no autorizado')
         holding=active_holding(db,body.animal_id,farm_id)
-        if body.expected_version is None:raise HTTPException(422,'Incluye expected_version de la ficha para evitar sobrescrituras')
-        if body.expected_version!=animal.version:raise HTTPException(409,'Versión obsoleta; recarga la ficha')
+        checked_change(change_rules.submission_version_error(body.expected_version, animal.version))
     if user.role=='worker' and body.action=='health_record' and p.get('target_event_id'):
-        original=one(db,'SELECT * FROM health_events WHERE id=:i AND animal_holding_id=:h AND farm_id=:f',i=p['target_event_id'],h=holding['id'],f=farm_id)
-        if not original or original['event_type'] not in ('vaccination','antibiotic','observation') or original['recorded_by']!=user.id:raise HTTPException(403,'El trabajador solo puede corregir sus propios reportes sanitarios permitidos')
-    m=membership(db,user) if user.role not in ('owner','admin') else None
-    if user.role not in ('owner','admin') and not m:raise HTTPException(403,'Membresía no vigente')
+        original=original_health_event(db, target=p['target_event_id'], farm_id=farm_id, holding_id=holding['id'])
+        checked_change(change_rules.worker_correction_error(user.role, user.id, original))
+    needs_membership=not can(user,'farm.manage')
+    m=membership(db,user) if needs_membership else None
+    if needs_membership and not m:raise HTTPException(403,'Membresía no vigente')
     if body.action == 'health_record':
-        validate_health_products(db, p, farm_id, holding['id'])
+        check_health_products(db, body.action, p, farm_id, holding['id'])
     ident=uuid4()
     execute(db,'INSERT INTO change_requests(id,farm_id,requested_by,membership_id,action,animal_holding_id,animal_id,device_id,expected_version,payload,idempotency_key) VALUES(:i,:f,:u,:m,:a,:h,:animal,:d,:v,CAST(:p AS jsonb),:k)',i=ident,f=farm_id,u=user.id,m=m['id'] if m else None,a=body.action,h=holding['id'] if holding else None,animal=body.animal_id if holding else None,d=body.device_id,v=body.expected_version,p=json.dumps(p),k=body.idempotency_key)
     r=one(db,'SELECT * FROM change_requests WHERE id=:i',i=ident)
     trust=None
     if user.role=='worker':trust=one(db,'SELECT * FROM trust_grants WHERE membership_id=:m AND action=:a AND valid_from<=now() AND (valid_to IS NULL OR valid_to>now()) FOR UPDATE',m=m['id'],a=body.action)
-    if not remote and (user.role in ('admin','owner','veterinarian') or trust):return apply_change(db,r,user,'direct',trust_id=trust['id'] if trust else None)
+    if change_rules.submission_mode(user, remote=remote, trusted=bool(trust)) == 'direct':return apply_change(db,r,user,'direct',trust_id=trust['id'] if trust else None)
     recipient=owner_id(db,farm_id)
     if recipient:notify(db,farm_id,recipient,'Solicitud pendiente: '+body.action,ident)
     audit(db,user,'change_submitted','change_request',ident,after={'action':body.action})
     return {'id':ident,'status':'pending'}
 @router.post('/changes/{ident}/decision')
+@mirror_write('admin_order')
 def decide(ident:UUID,body:DecisionIn,request:Request,user=Depends(current_user),db=Depends(get_db,scope='function')):
     if settings().mirror_mode == 'replica' and user.base_role != 'admin':
         raise HTTPException(403, WRITE_DENIED)
-    owner(user)
-    r=scoped(db,'change_requests',ident,user)
+    ensure(user,'changes.review')
+    r=access.record(db,'change_requests',ident,user)
     if ((settings().mirror_mode == 'replica' or replay_for(request) is not None)
             and r['action'] == 'battery_replacement'):
         raise HTTPException(403, WRITE_DENIED)
@@ -761,12 +696,12 @@ def decide(ident:UUID,body:DecisionIn,request:Request,user=Depends(current_user)
         return {'id':ident,'status':'rejected' if existing['decision']=='rejected' else 'applied','decision':existing['decision']}
     if body.decision=='approved':
         author=one(db,'SELECT active FROM users WHERE id=:u',u=r['requested_by'])
-        if not author or not author['active']:raise HTTPException(409,'El solicitante fue desactivado; rechaza o regulariza la solicitud')
-        if r['membership_id'] and not one(db,'SELECT id FROM farm_memberships WHERE id=:i AND valid_from<=now() AND (valid_to IS NULL OR valid_to>now())',i=r['membership_id']):raise HTTPException(409,'La membresía del solicitante ya no está vigente')
+        member_active = not r['membership_id'] or bool(one(db,'SELECT id FROM farm_memberships WHERE id=:i AND valid_from<=now() AND (valid_to IS NULL OR valid_to>now())',i=r['membership_id']))
+        checked_change(change_rules.approval_error(author_active=bool(author and author['active']), membership_active=member_active))
         if r['action'] == 'health_record':
-            validate_health_products(db, r['payload'], r['farm_id'], r['animal_holding_id'])
+            check_health_products(db, r['action'], r['payload'], r['farm_id'], r['animal_holding_id'])
         return apply_change(db,r,user,'approved',body.reason)
-    if not body.reason or not body.reason.strip():raise HTTPException(422,'Rechazar requiere motivo')
+    checked_change(change_rules.rejection_reason_error(body.reason))
     execute(db,"INSERT INTO change_decisions(request_id,decided_by,decision,reason) VALUES(:r,:u,'rejected',:n)",r=ident,u=user.id,n=body.reason)
     notify(db,r['farm_id'],r['requested_by'],'Solicitud rechazada: '+body.reason,ident)
     audit(db,user,'change_rejected','change_request',ident,after={'reason':body.reason})
@@ -774,7 +709,7 @@ def decide(ident:UUID,body:DecisionIn,request:Request,user=Depends(current_user)
 
 @router.get('/animals/{ident}/record')
 def record(ident:UUID,user=Depends(current_user),db=Depends(get_db,scope='function')):
-    a=scoped(db,'animals',ident,user)
+    a=access.record(db,'animals',ident,user)
     h=rows(db,'SELECT id FROM animal_holdings WHERE animal_id=:a AND farm_id=:f',a=ident,f=user.farm_id)
     ids=[x['id'] for x in h]
     if not ids:return {'animal':a,'health_events':[],'treatments':[],'schedules':[],'measurements':[],'reports':[],'pending':[]}
@@ -883,37 +818,22 @@ def archive_gateway(ident:UUID,body:GatewayArchiveIn,user=Depends(owner),db=Depe
     audit(db,user,'archive','gateway',ident,before=before,after=result)
     return result
 
-def notification_scope():
-    if settings().mirror_mode == 'replica':
-        return (" FROM notifications n LEFT JOIN mirror_notification_reads r ON r.notification_id=n.id"
-                " AND r.user_id=:u WHERE n.recipient_id=:u AND n.farm_id=:f", 'coalesce(n.read_at,r.read_at)')
-    return ' FROM notifications n WHERE n.recipient_id=:u AND n.farm_id=:f', 'n.read_at'
-
-
 @router.get('/notifications')
 def notifications(unread:bool=False,limit:int=Query(100,ge=1,le=100),offset:int=Query(0,ge=0),
         user=Depends(current_user),db=Depends(get_db,scope='function')):
-    source, read_at = notification_scope()
+    source, read_at, status = notice_source()
     if unread:
         source += f' AND {read_at} IS NULL'
     params = {'u': user.id, 'f': farm_scope(user)}
-    status = "CASE WHEN r.read_at IS NULL THEN n.status ELSE 'read' END" if settings().mirror_mode == 'replica' else 'n.status'
     items = rows(db, f"""SELECT n.id,n.message,n.channel,{status} AS status,
         {read_at} AS read_at,n.created_at,n.request_id,n.schedule_id""" + source +
         ' ORDER BY n.created_at DESC,n.id DESC LIMIT :limit OFFSET :offset',limit=limit,offset=offset,**params)
     total = one(db,'SELECT count(*) AS n' + source,**params)['n']
     return {'items': items, 'total': total}
 @router.post('/notifications/{ident}/read')
+@mirror_write('local')
 def read_notification(ident:UUID,user=Depends(current_user),db=Depends(get_db,scope='function')):
-    if settings().mirror_mode == 'replica':
-        if not one(db, 'SELECT id FROM notifications WHERE id=:i AND recipient_id=:u AND farm_id=:f',
-                   i=ident, u=user.id, f=farm_scope(user)):
-            raise HTTPException(403, 'Notificación no autorizada')
-        execute(db, """INSERT INTO mirror_notification_reads(notification_id,user_id) VALUES(:i,:u)
-            ON CONFLICT DO NOTHING""", i=ident, u=user.id)
-        return {'read': True}
-    result=execute(db,"UPDATE notifications SET status='read',read_at=now() WHERE id=:i AND recipient_id=:u AND farm_id=:f",i=ident,u=user.id,f=farm_scope(user))
-    if result.rowcount!=1:raise HTTPException(403,'Notificación no autorizada')
+    mark_notice_read(db,ident,user.id,farm_scope(user))
     return {'read':True}
 
 
@@ -921,17 +841,17 @@ def read_notification(ident:UUID,user=Depends(current_user),db=Depends(get_db,sc
 def activity_counts(user=Depends(current_user),db=Depends(get_db,scope='function')):
     counts = {'unread_notices': 0, 'pending_changes': 0, 'unread_support': 0, 'pending_support': 0}
     if user.farm_id:
-        source, read_at = notification_scope()
+        source, read_at, _status = notice_source()
         counts['unread_notices'] = one(db, 'SELECT count(*) AS n' + source + f' AND {read_at} IS NULL',
                                       u=user.id, f=user.farm_id)['n']
-        if user.role in ('owner', 'admin', 'worker'):
-            owner_scope = '' if user.role in ('owner', 'admin') else ' AND r.requested_by=:u'
+        if can(user, 'changes.track'):
+            owner_scope = '' if can(user, 'changes.review') else ' AND r.requested_by=:u'
             counts['pending_changes'] = one(db, """SELECT count(*) AS n FROM change_requests r
                 WHERE r.farm_id=:f AND NOT EXISTS(SELECT 1 FROM change_decisions d WHERE d.request_id=r.id)"""
                 + owner_scope, f=user.farm_id, u=user.id)['n']
     counts['unread_support'] = one(db, """SELECT count(*) AS n FROM support_requests
         WHERE requester_id=:u AND status<>'pending' AND read_at IS NULL""", u=user.id)['n']
-    if user.base_role == 'admin' and not user.farm_id:
+    if is_platform_admin(user) and not user.farm_id:
         counts['pending_support'] = one(db, "SELECT count(*) AS n FROM support_requests WHERE status='pending'")['n']
     return counts
 

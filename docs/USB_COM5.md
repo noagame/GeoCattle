@@ -20,7 +20,7 @@ GeoCattle se sirve en http://localhost:8084/#hardware. La cuenta inicial es
 `prototipo@geocattle.local`; la contrasena se consulta localmente en el archivo
 privado `.runtime/acceso_prototipo.json`. No compartir ni subir ese archivo.
 
-Abre [`Abrir-GeoCattle.cmd`](../Abrir-GeoCattle.cmd) para levantar los servicios locales. La instancia preparada usa PostgreSQL/PostGIS en `127.0.0.1:55434` y la base `geocattle_academic`.
+Abre [`Abrir-GeoCattle.cmd`](../Abrir-GeoCattle.cmd) para levantar los servicios locales. La instancia preparada usa PostgreSQL/PostGIS en `127.0.0.1` con el `DB_PORT` de `.env.academic` (5434 por defecto) y la base `geocattle_academic`.
 
 Abre [`Iniciar-Captura.cmd`](../Iniciar-Captura.cmd) y selecciona **Directo** o **Gateways** según la receptora conectada. La detección usa la identidad USB. Cierra el Monitor Serie y el Plotter de Arduino y deja abierta la ventana de captura. Consulta [la guía actual de arranque](DESARROLLO_LOCAL.md).
 

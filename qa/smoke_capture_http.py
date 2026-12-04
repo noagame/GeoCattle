@@ -261,7 +261,7 @@ def main(options):
     database = make_url(os.environ['DATABASE_URL'])
     if (address.scheme != 'https' or address.hostname != '127.0.0.1' or not address.port or
             address.port == 8084 or address.path or address.query or address.fragment or
-            database.host != '127.0.0.1' or database.port in (None, 55434) or
+            database.host != '127.0.0.1' or database.port in (None, 5434, 55434) or
             not database.database.startswith('geocattle_qa_') or not PASSWORD):
         raise SystemExit('Required: disposable QA database, password and separate loopback HTTPS API')
     context = ssl.create_default_context(cafile=str(options.ca))

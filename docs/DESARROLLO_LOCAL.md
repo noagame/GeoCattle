@@ -7,7 +7,7 @@ software, la recepción de telemetría, sus pruebas y la documentación del proy
 
 Desde la raíz del proyecto, abre con doble clic:
 
-1. [`Abrir-GeoCattle.cmd`](../Abrir-GeoCattle.cmd) para levantar PostgreSQL, la API y el proceso de alertas. La aplicación abre en http://localhost:8084/ y PostgreSQL usa el puerto 55434.
+1. [`Abrir-GeoCattle.cmd`](../Abrir-GeoCattle.cmd) para levantar PostgreSQL, la API y el proceso de alertas. La aplicación abre en http://localhost:8084/ y PostgreSQL usa el puerto `DB_PORT` de `.env.academic` (5434 en instalaciones nuevas). Las instalaciones anteriores usan 55434; si Windows reserva ese puerto tras reiniciar (`netsh interface ipv4 show excludedportrange protocol=tcp`), cambia `DB_PORT` a 5434.
 2. [`Iniciar-Captura.cmd`](../Iniciar-Captura.cmd) para recibir lecturas. Elige **Directo** para la T3 que recibe del collar o **Gateways** para la T3 base de los repetidores. El iniciador levanta los servicios preparados si la API está detenida.
 
 Para preparar un equipo nuevo, sigue la [instalación desde cero en Windows](../README.md#instalación-desde-cero-en-windows). `scripts\prototype_windows.py init` crea la base local con las credenciales de `.env.academic`.

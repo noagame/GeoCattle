@@ -38,8 +38,14 @@ if (Test-Path -LiteralPath $statusPath) {
     $captureStatus | ConvertTo-Json | Set-Content -LiteralPath $statusPath -Encoding UTF8
 }
 
+$dbPort = 5434
+$configPath = Join-Path $projectPath '.env.academic'
+if (Test-Path -LiteralPath $configPath) {
+    $line = Select-String -LiteralPath $configPath -Pattern '^\s*DB_PORT\s*=\s*(\d+)\s*$' | Select-Object -First 1
+    if ($line) { $dbPort = [int]$line.Matches[0].Groups[1].Value }
+}
 $stillOpen = @()
-foreach ($port in @(8084,55434)) {
+foreach ($port in @(8084, $dbPort)) {
     $client = New-Object Net.Sockets.TcpClient
     try {
         $client.Connect('127.0.0.1', $port)

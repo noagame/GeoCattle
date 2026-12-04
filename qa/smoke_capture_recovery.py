@@ -116,7 +116,7 @@ if __name__ == '__main__':
     parser.add_argument('--messages', type=int, default=1000)
     options = parser.parse_args()
     database = make_url(os.environ['DATABASE_URL'])
-    if (database.host != '127.0.0.1' or database.port in (None, 55434) or
+    if (database.host != '127.0.0.1' or database.port in (None, 5434, 55434) or
             not database.database.startswith('geocattle_qa_') or os.environ.get('APP_ENV') != 'development'):
         raise SystemExit('Required: disposable geocattle_qa_* development database on loopback')
     if options.messages < 2 or options.outage < 5:

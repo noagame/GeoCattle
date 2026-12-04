@@ -51,20 +51,20 @@ class MirrorScriptTest(unittest.TestCase):
     def test_add_missing_never_replaces_existing_values(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / '.env.academic'
-            path.write_text('DB_PORT=55434\nMIRROR_MODE=off', encoding='utf-8')
+            path.write_text('DB_PORT=5434\nMIRROR_MODE=off', encoding='utf-8')
             added = mirror.add_missing(path, {'MIRROR_MODE': 'field', 'MIRROR_SSH_HOST': 'espejo-ssh.example.org'})
             self.assertEqual(added, ['MIRROR_SSH_HOST'])
             values = mirror.read_env(path)
             self.assertEqual(values['MIRROR_MODE'], 'off')
-            self.assertEqual(values['DB_PORT'], '55434')
+            self.assertEqual(values['DB_PORT'], '5434')
             self.assertEqual(mirror.add_missing(path, {'MIRROR_SSH_HOST': 'otro.example.org'}), [])
 
     def test_tunnel_only_forwards_database_and_support_ports(self):
-        values = {'DB_PORT': '55434', 'MIRROR_SSH_HOST': 'espejo-ssh.example.org'}
+        values = {'DB_PORT': '5434', 'MIRROR_SSH_HOST': 'espejo-ssh.example.org'}
         with mock.patch.object(mirror, 'KEY', ROOT / 'README.md'):
             command = mirror.tunnel_command(values, cloudflared='C:/cf/cloudflared.exe')
             remote = [command[i + 1] for i, part in enumerate(command) if part == '-R']
-            self.assertEqual(remote, ['0.0.0.0:15432:127.0.0.1:55434', '0.0.0.0:18084:127.0.0.1:8084'])
+            self.assertEqual(remote, ['0.0.0.0:15432:127.0.0.1:5434', '0.0.0.0:18084:127.0.0.1:8084'])
             self.assertIn('ExitOnForwardFailure=yes', command)
             self.assertIn('BatchMode=yes', command)
             self.assertEqual(command[-1], 'espejo@espejo-ssh.example.org')
@@ -79,7 +79,7 @@ class MirrorScriptTest(unittest.TestCase):
             self.assertIn('UserKnownHostsFile="C:/Proyecto de Titulo/GeoCattle/.runtime/espejo/known_hosts"', command)
 
     def test_ssh_only_mode_jumps_through_the_server_account(self):
-        values = {'DB_PORT': '55434', 'MIRROR_SSH_JUMP': 'operador@servidor.example.org:2201'}
+        values = {'DB_PORT': '5434', 'MIRROR_SSH_JUMP': 'operador@servidor.example.org:2201'}
         with mock.patch.object(mirror, 'KEY', ROOT / 'README.md'):
             first = mirror.jump_command(values)
             self.assertEqual(first[-3:], ['-p', '2201', 'operador@servidor.example.org'])
@@ -105,10 +105,10 @@ class MirrorScriptTest(unittest.TestCase):
             self.assertEqual(lines[1:], [f'restrict,port-forwarding,permitopen="172.30.248.19:22",command="/bin/false" {KEY}'])
 
     def test_first_admin_is_created_on_the_pc_only(self):
-        values = {'POSTGRES_USER': 'geocattle', 'POSTGRES_PASSWORD': 'x', 'DB_PORT': '55434', 'POSTGRES_DB': 'geocattle_academic'}
+        values = {'POSTGRES_USER': 'geocattle', 'POSTGRES_PASSWORD': 'x', 'DB_PORT': '5434', 'POSTGRES_DB': 'geocattle_academic'}
         command, env = mirror.admin_command(values, 'admin@example.org', 'Admin')
         self.assertEqual(command[1:], ['-m', 'geocattle.seed_v3', '--admin-email', 'admin@example.org', '--admin-name', 'Admin'])
-        self.assertIn('@127.0.0.1:55434/geocattle_academic', env['DATABASE_URL'])
+        self.assertIn('@127.0.0.1:5434/geocattle_academic', env['DATABASE_URL'])
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(mirror.subprocess, 'run') as run:
             path = Path(folder) / '.env.pilot'
             path.write_text('MIRROR_MODE=replica\n', encoding='utf-8')

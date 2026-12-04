@@ -30,7 +30,7 @@ UNIT_MODULES = ('qa.test_docker_portability_safety', 'qa.test_docker_project', '
     'qa.test_capture_runtime', 'qa.test_lora_json', 'qa.test_lora_usb',
     'qa.test_lora_bus', 'qa.test_receiver_profiles', 'qa.test_receiver_switching',
     'qa.test_esp32_contract', 'qa.test_academic_bridge', 'qa.test_hardware_api')
-PROTECTED_PORTS = {8080, 8082, 8084, 55432, 55433, 55434}
+PROTECTED_PORTS = {8080, 8082, 8084, 5434, 55432, 55433, 55434}
 
 class PortabilityError(RuntimeError):
     pass

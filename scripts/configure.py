@@ -8,7 +8,7 @@ import secrets
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {
     'simulation': ('.env', 'simulation', '8080', '55432', '1884', '8081', '8443'),
-    'development': ('.env.academic', 'academic', '8084', '55434', '1886', '8085', '8445'),
+    'development': ('.env.academic', 'academic', '8084', '5434', '1886', '8085', '8445'),
     'production': ('.env.pilot', 'pilot', '8082', '55433', '1885', '8083', '8444'),
 }
 

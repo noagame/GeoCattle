@@ -272,7 +272,7 @@ async def main(options):
     database = make_url(os.environ['DATABASE_URL'])
     if (address.scheme != 'http' or address.hostname != '127.0.0.1' or
             address.port in (None, 8084) or address.path or address.query or address.fragment or
-            database.host != '127.0.0.1' or database.port in (None, 55434) or
+            database.host != '127.0.0.1' or database.port in (None, 5434, 55434) or
             not database.database.startswith('geocattle_qa_') or os.environ.get('APP_ENV') != 'development'):
         raise SystemExit('Required: disposable geocattle_qa_* database and a separate development loopback API')
     async with httpx.AsyncClient(trust_env=False) as client:

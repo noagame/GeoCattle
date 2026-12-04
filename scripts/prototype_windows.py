@@ -279,7 +279,7 @@ def main():
     os.chdir(ROOT)
     (ROOT / '.runtime/capture').mkdir(parents=True, exist_ok=True)
     if args.action == 'status':
-        print('PostgreSQL:', listening(55434), 'GeoCattle:', listening(PROTOTYPE_WEB_PORT))
+        print('PostgreSQL:', listening(int(load_env(CONFIG)['DB_PORT'])), 'GeoCattle:', listening(PROTOTYPE_WEB_PORT))
         path = ROOT / '.runtime/capture/status.json'
         print(path.read_text() if path.exists() else 'Sin estado del capturador')
         return

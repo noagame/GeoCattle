@@ -15,10 +15,10 @@ class PrivateConfigTest(unittest.TestCase):
                 'APP_ENV': 'development', 'KEY': ' con espacios ', 'A': 'x=y', 'B': 'z', 'C': '"sin cierre'})
 
     def test_database_url_escapes_credentials(self):
-        values = {'POSTGRES_USER': 'geo@cattle', 'POSTGRES_PASSWORD': 'p@ss/w:rd#1', 'DB_PORT': '55434',
+        values = {'POSTGRES_USER': 'geo@cattle', 'POSTGRES_PASSWORD': 'p@ss/w:rd#1', 'DB_PORT': '5434',
                   'POSTGRES_DB': 'geocattle_academic'}
         self.assertEqual(private_config.database_url(values),
-                         'postgresql+psycopg://geo%40cattle:p%40ss%2Fw%3Ard%231@127.0.0.1:55434/geocattle_academic')
+                         'postgresql+psycopg://geo%40cattle:p%40ss%2Fw%3Ard%231@127.0.0.1:5434/geocattle_academic')
         self.assertEqual(private_config.database_url(values, user='geocattle_app', password='x', host='database',
                                                      port=5432, database='tmp'),
                          'postgresql+psycopg://geocattle_app:x@database:5432/tmp')

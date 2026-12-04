@@ -10,7 +10,7 @@ El arranque Docker dispone ahora de una entrada Python común para Windows y Lin
 |---|---|---|---|---|
 | Simulación Docker | `.env` | `geocattle-simulation` | `8080` / `55432` | Demo sintética de 70 bovinos; no representa una prueba de 70 radios |
 | Desarrollo Docker | `.env.docker` | `geocattle-docker-academic` | `8086` / `55436` | Base nueva, sin seed de animales; captura en `.runtime/docker-capture/` |
-| Prototipo nativo Windows ya preparado | `.env.academic` | PostgreSQL y servicios Windows existentes | `8084` / `55434` | Base física y archivo `.runtime/capture/` conservados |
+| Prototipo nativo Windows ya preparado | `.env.academic` | PostgreSQL y servicios Windows existentes | `8084` / `5434` (`55434` en instalaciones anteriores) | Base física y archivo `.runtime/capture/` conservados |
 | Ensayo de portabilidad | `.runtime/docker-portability/<proyecto>/qa.env` | Prefijo exclusivo `geocattle-portability-qa-` | `18084` / `55440` por defecto | Datos QA y volúmenes independientes |
 
 Los puertos de la tabla son valores predeterminados: se debe conservar el archivo privado elegido para volver a operar sobre el mismo proyecto. El wrapper rechaza utilizar `.env.academic` como configuración Docker, no sobrescribe archivos existentes y valida que `APP_ENV` y `SIMULATION_ENABLED` correspondan al entorno solicitado. No importa ni migra automáticamente la base nativa a Docker.

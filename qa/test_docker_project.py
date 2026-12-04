@@ -53,6 +53,10 @@ class DockerProjectTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), before)
         self.assertFalse((self.root / '.env.academic').exists())
 
+    def test_native_database_port_stays_below_windows_dynamic_range(self):
+        # Hyper-V y WinNAT reservan bloques del rango dinámico (49152-65535) al reiniciar Windows.
+        self.assertLess(int(configure.PROFILES['development'][3]), 49152)
+
     def test_development_has_separate_ports_project_and_capture_directory(self):
         self.assertEqual(self.invoke('prepare', '--environment', 'development'), 0)
         values = project.read_config(self.root / '.env.docker', 'development')

@@ -128,23 +128,12 @@ print('Cuenta, predio y REAL01 preparados. Sin asignacion a bovino.')
 def spawn(name, arguments, env):
     folder = ROOT / '.runtime'
     pidfile = folder / f'{name}.pid'
-    if pidfile.exists():
-        try:
-            # Windows: OpenProcess comprueba que el proceso registrado sigue vivo.
-            if os.name == 'nt':
-                import ctypes
-                api = ctypes.WinDLL('kernel32', use_last_error=True)
-                api.OpenProcess.restype = ctypes.c_void_p
-                handle = api.OpenProcess(0x1000, False, int(pidfile.read_text()))
-                if handle:
-                    exit_code = ctypes.c_ulong()
-                    api.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(exit_code))
-                    api.CloseHandle(ctypes.c_void_p(handle))
-                    if exit_code.value == 259:
-                        print(f'{name}: ya esta ejecutandose')
-                        return
-        except (ValueError, OSError):
-            pass
+    try:
+        if alive(int(pidfile.read_text())):
+            print(f'{name}: ya esta ejecutandose')
+            return
+    except (ValueError, OSError):
+        pass
     with (folder / f'{name}.log').open('a', encoding='utf-8') as log:
         process = subprocess.Popen(arguments, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
             stdout=log, stderr=subprocess.STDOUT,
@@ -211,6 +200,10 @@ def ensure_frontend():
 
 
 def alive(pid):
+    """Indica si el PID registrado sigue siendo un proceso Python de GeoCattle.
+
+    Tras reiniciar Windows el número puede quedar asignado a otro programa; solo cuenta
+    si el ejecutable del proceso es un intérprete Python."""
     if os.name != 'nt':
         try:
             os.kill(pid, 0)
@@ -223,10 +216,18 @@ def alive(pid):
     handle = api.OpenProcess(0x1000, False, pid)
     if not handle:
         return False
-    code = ctypes.c_ulong()
-    api.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
-    api.CloseHandle(ctypes.c_void_p(handle))
-    return code.value == 259
+    try:
+        code = ctypes.c_ulong()
+        api.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+        if code.value != 259:
+            return False
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = ctypes.c_ulong(len(buffer))
+        if not api.QueryFullProcessImageNameW(ctypes.c_void_p(handle), 0, buffer, ctypes.byref(size)):
+            return False
+        return Path(buffer.value).name.lower().startswith('python')
+    finally:
+        api.CloseHandle(ctypes.c_void_p(handle))
 
 
 def restart_if_outdated(names, *, reload_configuration=False):

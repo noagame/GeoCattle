@@ -295,7 +295,7 @@ Si falla un paso, corrige la causa indicada y repite el mismo comando. Se conser
 
 Al terminar, `pc-connect` muestra el `status` remoto. Comprueba «Suscripción: activa», un último mensaje del PC de hace pocos segundos y un pulso del campo reciente. Luego abre `https://DOMINIO` y comprueba lo siguiente.
 
-- Al entrar con una cuenta aparece «Datos del campo al … (hace N s)» y el pie dice «Conectado al servidor web».
+- Al entrar con una cuenta aparece «Datos del campo al …» con fecha y hora y el pie dice «Conectado al servidor web».
 - Los mapas ofrecen OpenStreetMap y «Satélite en línea». Los mapas locales no existen en el servidor; es lo esperado.
 - El administrador entra con contraseña y TOTP. Una solicitud de soporte enviada desde la web pasa a «Aplicado» en «Mis envíos».
 - Con la captura USB del PC en marcha, **Hardware → Receptor USB** muestra en la web «Captura activa» con los mismos contadores que el PC. Esos contadores llegan en `receiver_status` y vencen 90 s después de que la captura se detiene. Si el PC tiene varios predios físicos activos, necesita `INGEST_FARM_ID` en su `.env.academic`. Los collares nuevos se aprueban en el PC; en la web solo se ven como detección pendiente.
@@ -315,6 +315,7 @@ Si necesitas ejecutar los pasos por separado, usa el orden siguiente con la Part
 | Situación | Qué hacer |
 | --- | --- |
 | `status` sin mensajes recientes | El PC está apagado o sin internet: es normal y se pone al día solo. Si el PC está encendido, revisa `docker compose logs espejo-ssh` y pide al dueño su `.runtime\espejo\tunel.log`. |
+| Saber cuándo transmitió o se desconectó el PC | El administrador de plataforma abre «Administración → Conexión del campo» en la web. Un corte del propio servidor también aparece como desconexión. |
 | «Errores aplicar» sube durante un corte | Normal: son conexiones rechazadas mientras el PC no está. Si sube con el PC conectado, revisa `docker compose logs database`: distintas migraciones en PC y servidor (ver Actualizar). |
 | TOTP rechazado solo en la web | El dueño comprueba que `MFA_ENCRYPTION_KEY` coincida en ambos archivos privados y, si corrige la del servidor, repite el arranque de A4. |
 | El PC estuvo desconectado más de lo que caben 2 GB de cambios | El dueño ejecuta en el servidor `python3 scripts/mirror.py resync --pc-database geocattle_academic`. |

@@ -18,6 +18,7 @@ from .v3_security import audit, execute, one, rows
 
 
 router = APIRouter(prefix='/api/v1/mirror', tags=['Modo espejo'])
+FIELD_TIMEOUT = timedelta(seconds=60)
 
 
 def blocks_write(request):
@@ -81,7 +82,7 @@ def info_body(config, pulse):
         return {'mode': 'off'}
     at = pulse['at'] if pulse else None
     return {'mode': config.mirror_mode, 'source_environment': config.visible_farm_environment,
-            'heartbeat_at': at, 'field_online': at is not None and utcnow() - at < timedelta(seconds=60)}
+            'heartbeat_at': at, 'field_online': at is not None and utcnow() - at < FIELD_TIMEOUT}
 
 
 @router.get('/info')
@@ -129,6 +130,30 @@ def status(user=Depends(platform_admin), db=Depends(get_db, scope='function')):
                   AND (received_lsn IS NOT NULL OR last_msg_send_time IS NOT NULL) LIMIT 1""", s=SUBSCRIPTION)
     return {**info_body(config, pulse), 'heartbeat': pulse, 'submission_counts': counts,
             'subscription': subscription}
+
+
+@router.get('/connections')
+def connections(limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0),
+                _user=Depends(platform_admin), db=Depends(get_db, scope='function')):
+    config = settings()
+    if config.mirror_mode != 'replica':
+        return {'items': [], 'total': 0, 'first_received_at': None}
+    # El período vigente sigue abierto: solo tiene desconexión cuando vence el plazo sin recibir datos.
+    items = rows(db, """WITH periods AS (
+        SELECT started_at,last_received_at,lead(started_at) OVER (ORDER BY started_at) AS reconnected_at
+        FROM mirror_connections WHERE source=:source
+    ), states AS (
+        SELECT *,reconnected_at IS NULL AND now()-last_received_at<:timeout AS online FROM periods
+    ) SELECT started_at,last_received_at,online,reconnected_at,
+        CASE WHEN NOT online THEN last_received_at END AS disconnected_at,
+        extract(epoch FROM last_received_at-started_at)::float8 AS connected_seconds,
+        CASE WHEN NOT online THEN extract(epoch FROM coalesce(reconnected_at,now())-last_received_at)::float8 END
+            AS disconnected_seconds
+        FROM states ORDER BY started_at DESC LIMIT :limit OFFSET :offset""",
+                 source=config.mirror_source, timeout=FIELD_TIMEOUT, limit=limit, offset=offset)
+    summary = one(db, """SELECT count(*) AS total,min(started_at) AS first_received_at
+        FROM mirror_connections WHERE source=:source""", source=config.mirror_source)
+    return {'items': items, **summary}
 
 
 @router.get('/inbox')

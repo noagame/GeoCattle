@@ -15,6 +15,7 @@
 - `013_receiver_status.sql` conserva el último heartbeat de la estación y su hora de recepción por predio. PostgreSQL mantiene una fila por predio y la retira si se elimina su predio.
 - `014_mirror_mode.sql` agrega pulso, resultados inmutables y borradores con la versión esperada del bovino a las tablas replicadas. La bandeja, el contador TOTP, la auditoría web y las marcas de lectura quedan en el servidor. Al migrar en `replica`, `geocattle_app` solo conserva `SELECT` sobre el conjunto definido en `mirror_tables.MIRROR`.
 - `015_mirror_support_requests.sql` permite `support_request` en la bandeja y en los resultados del espejo. El caso de soporte creado en el PC usa el UUID del envío como folio.
+- `016_mirror_connections.sql` registra en el servidor los períodos de recepción del PC. El disparador de `mirror_heartbeat` es `ENABLE REPLICA`: solo corre al aplicar la réplica, con nombres calificados por el `search_path` vacío. Su plazo de 60 s coincide con `mirror_api.FIELD_TIMEOUT`.
 - `device_candidates` mantiene una detección pendiente por hardware y predio. Sus resoluciones conservan el actor y vinculan las aprobaciones con un dispositivo del mismo predio. `device_candidate_captures` conserva los recibos de deduplicación de las tramas detectadas.
 - La migración 010 vincula los desafíos TOTP al factor que les corresponde y permite exigir una inscripción antes de abrir sesión tras una recuperación o un retiro obligatorio. Los cambios conservan los factores activos y cierran los desafíos de acceso e inscripción emitidos antes de la migración.
 

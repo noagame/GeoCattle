@@ -10,7 +10,7 @@ const { outputText } = ts.transpileModule(source, {
 const { allowedPages, can } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
 const farm = 'f1';
-const pages = (capabilities, farm_id = farm, submissions = false) => [...allowedPages({ capabilities, farm_id }, { submissions })].sort();
+const pages = (capabilities, farm_id = farm, replica = false) => [...allowedPages({ capabilities, farm_id }, { replica })].sort();
 
 test('el dueño con predio ve la gestión completa del predio', () => {
   const owner = pages(['farm.manage', 'farm.write', 'reports.herd', 'changes.propose', 'changes.review']);
@@ -37,6 +37,14 @@ test('el administrador sin predio abre el panel global y soporte', () => {
 test('Mis envíos aparece solo cuando la réplica lo habilita', () => {
   assert.ok(pages([], farm, true).includes('submissions'));
   assert.ok(!pages([], farm, false).includes('submissions'));
+});
+
+test('Conexión del campo es solo del administrador de plataforma en la réplica', () => {
+  const admin = ['platform.admin', 'farm.manage'];
+  assert.ok(pages(admin, null, true).includes('connections'));
+  assert.ok(pages(admin, farm, true).includes('connections'));
+  assert.ok(!pages(admin, null, false).includes('connections'));
+  assert.ok(!pages(['farm.manage'], farm, true).includes('connections'));
 });
 
 test('sin permisos declarados no se concede nada', () => {

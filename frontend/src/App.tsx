@@ -10,7 +10,7 @@ import { DevicesPage, GeofencesPage, SettingsPage } from './PagesManagement';
 import { EventsPage, OperationsPage } from './PagesEvents';
 import { FarmSelector } from './FarmSelector';
 import { PasswordInput } from './PasswordInput';
-import { FieldOnlyNotice, MirrorBanner, MirrorContext, MirrorSubmissions, useMirrorInfo } from './MirrorMode';
+import { FieldOnlyNotice, MirrorBanner, MirrorConnections, MirrorContext, MirrorSubmissions, useMirrorInfo } from './MirrorMode';
 import { canWrite, supportReplicaMessage } from './mirror';
 import { allowedPages, type AccessPage } from './access';
 import { type MapFocus, type RouteTarget } from './route';
@@ -43,6 +43,7 @@ const allNavigation = [
   { id: 'owners' as Page, title: 'Dueños y clientes', icon: Building2, global: true },
   { id: 'users' as Page, title: 'Usuarios de plataforma', icon: Users, global: true },
   { id: 'support-admin' as Page, title: 'Solicitudes de soporte', icon: Inbox, global: true },
+  { id: 'connections' as Page, title: 'Conexión del campo', icon: Radio, global: true },
   { id: 'support' as Page, title: 'Mis solicitudes a soporte', icon: CircleHelp },
   { id: 'overview' as Page, title: 'Panel del predio', icon: LayoutDashboard },
   { id: 'farms' as Page, title: 'Mis predios', icon: Building2 },
@@ -74,7 +75,7 @@ const sidebarLayout: (Page | NavigationGroup)[] = [
   { id: 'equipment', title: 'Dispositivos', icon: Radio, pages: ['hardware', 'devices', 'gateways'] },
   { id: 'management', title: 'Gestión del predio', icon: Activity, pages: ['team', 'changes', 'operations', 'settings', 'audit'] },
   'export',
-  { id: 'platform', title: 'Administración', icon: ShieldCheck, pages: ['owners', 'users', 'support-admin'] },
+  { id: 'platform', title: 'Administración', icon: ShieldCheck, pages: ['owners', 'users', 'support-admin', 'connections'] },
   'support',
   'submissions',
 ];
@@ -187,7 +188,7 @@ function AppScreens({ auth, mirror, toast, setToast }: {
   const unreadNotices = activity.data?.unread_notices ?? 0;
   const candidates = usePendingDeviceCandidates(hasFarm && owner && hardwareWrite);
   const pendingCandidatesCount = candidates.data?.items?.length ?? 0;
-  const allowed: Set<Page> = session ? allowedPages(session.user, { submissions: replica && canWrite(mode, role, 'support_request') }) : new Set<Page>();
+  const allowed: Set<Page> = session ? allowedPages(session.user, { replica }) : new Set<Page>();
   const navigation: NavigationItem[] = allNavigation.filter(item => allowed.has(item.id)).map(item => {
     if (item.id === 'changes') return {
       ...item, title: owner ? item.title : worker ? 'Mis reportes y solicitudes' : 'Mis registros',
@@ -243,7 +244,7 @@ function AppScreens({ auth, mirror, toast, setToast }: {
       <header className="topbar">
         <div className="breadcrumb">
           <button className="icon-button mobile-menu" aria-label="Abrir menú" onClick={() => setMobileMenu(true)}><Menu size={22} /></button>
-          <span>{activePage === 'support' ? 'Mi cuenta' : admin && ['admin', 'owners', 'users', 'audit', 'support-admin'].includes(activePage) ? 'Plataforma' : farmName}</span>
+          <span>{activePage === 'support' ? 'Mi cuenta' : admin && ['admin', 'owners', 'users', 'audit', 'support-admin', 'connections'].includes(activePage) ? 'Plataforma' : farmName}</span>
           <ChevronRight size={15} /><strong>{navigation.find(nav => nav.id === activePage)?.title}</strong>
         </div>
         {hasFarm && <form className="global-search" onSubmit={e => { e.preventDefault(); navigate('animals'); }}><Search size={16} /><input aria-label="Buscar animales por nombre o DIIO" placeholder="Buscar nombre o DIIO…" value={search} onChange={e => setSearch(e.target.value)} /><kbd>↵</kbd></form>}
@@ -268,6 +269,7 @@ function AppScreens({ auth, mirror, toast, setToast }: {
           if (farmId === session.user.farm_id) navigate(drafts);
           else void switchFarm(farmId, drafts);
         }} />}
+        {activePage === 'connections' && <MirrorConnections />}
         {activePage === 'admin' && <AdminDashboard />}{activePage === 'owners' && <AdminOwners notify={setToast} />}{activePage === 'users' && <AdminUsers notify={setToast} />}
         {activePage === 'overview' && <><div className="v3-role-heading"><div><span className="eyebrow">{roleLabels[role ?? '']}</span><p>{replica ? role === 'veterinarian' ? 'Los cambios de ficha y salud se envían al PC del campo para revisión del dueño.' : 'Consulta los datos recibidos del PC del campo.' : role === 'veterinarian' ? 'Las fichas técnicas y sanitarias se aplican directamente y conservan tu autoría.' : worker ? 'Reporta cambios del predio y consulta la decisión del dueño.' : role === 'viewer' ? 'Consulta el mapa y el monitoreo del predio con tu acceso de lectura.' : 'Gestiona el predio, el equipo y las decisiones de tu rebaño.'}</p></div><div className="v3-inline-actions">{role !== 'viewer' && <button className="button secondary small" onClick={() => navigate('health')}><FileHeart size={16} />{worker ? 'Consultar fichas' : 'Fichas y agenda'}</button>}{worker && farmWrite && <button className="button primary small" onClick={() => navigate('changes')}>Registrar reporte</button>}{canReview && <button className="button primary small" onClick={() => navigate('changes')}>Revisar aprobaciones</button>}</div></div><OverviewPage overview={overview} canWrite={owner && farmWrite} notify={setToast} navigate={navigate} focus={mapFocus} /></>}
         {activePage === 'farms' && <FarmsPage admin={admin} notify={setToast} onUpdated={auth.refreshSession} />}

@@ -72,7 +72,7 @@ Cada tabla queda en una sola clase. Una prueba nueva hará fallar CI si una migr
 |---|---|---|
 | **Espejo** (se escribe solo en el PC y se replica) | farms, users, owner_accounts, platform_admins, roles, permissions, role_permissions, farm_memberships, trust_grants, mfa_factors, sectors, geofences, geofence_sectors, pasture_assignments, animals, animal_holdings, animal_states, animal_measurements, animal_reports, devices, device_configs, assignments, telemetry, telemetry_receptions, events, event_actions, rule_settings, notifications, notification_attempts, maintenance, health_events, health_treatments, health_schedules, change_requests, change_decisions, change_applications, sag_movements, movement_animals, movement_status_events, features, farm_features, gateways, gateway_candidates, gateway_bus_receipts, device_candidates, device_candidate_captures, receiver_status, support_requests, audit_log, schema_migrations*, change_drafts (nueva), mirror_heartbeat (nueva) | En el servidor, el usuario de la API solo tiene `SELECT`. |
 | **Solo PC** (no se replica) | login_sessions, auth_challenges, account_tokens, mfa_recovery_codes, invitations, invitation_mail, request_metrics | Sesiones, códigos y correos del campo. |
-| **Solo servidor** (nuevas, no se replican) | mirror_outbox (órdenes y solicitudes web), mirror_totp_use, mirror_audit_log, mirror_notification_reads, más login_sessions, auth_challenges y request_metrics del servidor | El servidor escribe aquí y en nada más. |
+| **Solo servidor** (nuevas, no se replican) | mirror_outbox (órdenes y solicitudes web), mirror_totp_use, mirror_audit_log, mirror_notification_reads, mirror_connections (períodos de recepción), más login_sessions, auth_challenges y request_metrics del servidor | El servidor escribe aquí y en nada más. |
 
 \* `schema_migrations` no se replica. Cada lado aplica sus migraciones, y la herramienta compara las versiones antes de replicar.
 
@@ -126,7 +126,7 @@ Cada envío de la web es una fila en `mirror_outbox` con estos campos:
 ## 8. Espejo en vivo y frescura
 
 - **Pulso del PC:** el worker del PC actualiza `mirror_heartbeat` cada 15 s con la hora, la versión del esquema y la cola pendiente. La fila se replica.
-- **Banner de la web:** "Datos del campo al 14:32:10 (hace 8 s)" o "Campo sin conexión desde 13:05; mostrando lo último recibido".
+- **Banner de la web:** "Datos del campo al 26-11-2026, 14:32:10" o "Campo sin conexión desde 26-11-2026, 13:05:00 · mostrando lo último recibido".
 - **Ritmo de recarga:** las vistas en vivo (mapa, resumen de hardware, alertas) ya recargan cada 5 a 15 s. En modo espejo se mantienen los intervalos actuales.
 - **Atraso en el servidor:** `GET /api/v1/mirror/status` entrega el atraso de la réplica (`pg_stat_subscription`) para el panel del administrador.
 

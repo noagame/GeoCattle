@@ -456,3 +456,55 @@ def test_field_cycle_refreshes_heartbeat_after_failed_fetch(mirror, monkeypatch)
         assert status['heartbeat']['details'] == {'inbox': 'unavailable'}
         with mirror.db.begin() as db:
             assert status['heartbeat']['schema_version'] == one(db, 'SELECT max(version) AS version FROM schema_migrations')['version']
+
+
+def test_connection_history_records_replicated_heartbeats_for_admins(mirror):
+    path = MIRROR + '/connections'
+
+    def replicated_pulse():
+        mirror.conn.execute(text('RESET ROLE'))
+        mirror.conn.execute(text("SET LOCAL session_replication_role='replica'"))
+        with mirror.db.begin() as db:
+            mirror_sync.publish_heartbeat(db)
+        mirror.conn.execute(text("SET LOCAL session_replication_role='origin'"))
+        mirror.conn.execute(text('SET LOCAL ROLE geocattle_app'))
+
+    def age(seconds):
+        with mirror.db.begin() as db:
+            execute(db, """UPDATE mirror_connections SET started_at=started_at-make_interval(secs=>:s),
+                last_received_at=last_received_at-make_interval(secs=>:s)""", s=seconds)
+
+    with mirror.db.begin() as db:
+        execute(db, 'DELETE FROM mirror_connections')
+    mirror.switch('field')
+    with mirror.db.begin() as db:
+        mirror_sync.publish_heartbeat(db)
+        assert one(db, 'SELECT count(*) AS n FROM mirror_connections')['n'] == 0
+    mirror.switch('replica')
+    replicated_pulse()
+    age(30)
+    replicated_pulse()
+    with TestClient(app) as client:
+        assert client.get(path).status_code == 401
+        mirror.login(client, 'owner')
+        assert client.get(path).status_code == 403
+    with TestClient(app) as client:
+        mirror.login(client, 'admin')
+        current = client.get(path).json()
+        assert current['total'] == 1 and current['items'][0]['online']
+        assert 30 <= current['items'][0]['connected_seconds'] < 60
+        assert current['items'][0]['disconnected_at'] is None
+
+        # now() queda fijo en la transacción de la prueba: se envejece con holgura.
+        age(3600)
+        offline = client.get(path).json()['items'][0]
+        assert not offline['online'] and offline['reconnected_at'] is None
+        assert offline['disconnected_at'] == offline['last_received_at'] and offline['disconnected_seconds'] > 3500
+
+        replicated_pulse()
+        history = client.get(path).json()
+        latest, previous = history['items']
+        assert latest['online'] and not previous['online']
+        assert previous['reconnected_at'] == latest['started_at']
+        assert history['first_received_at'] == previous['started_at']
+        assert client.get(path + '?limit=1&offset=1').json()['items'] == [previous]

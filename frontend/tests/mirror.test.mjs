@@ -15,7 +15,7 @@ function moduleUrl(filename, imports = {}) {
 }
 
 const mirrorUrl = moduleUrl('mirror');
-const { canWrite, freshnessText, isQueuedWrite, queuedMessage, submissionLabels, supportQueuedMessage, supportRequestsPath } = await import(mirrorUrl);
+const { canWrite, durationText, freshnessText, isQueuedWrite, queuedMessage, submissionLabels, supportQueuedMessage, supportRequestsPath } = await import(mirrorUrl);
 const { api, ApiError, setApiSession, subscribeApi, write } = await import(moduleUrl('api', {
   './mirror': mirrorUrl, './farmData': moduleUrl('farmData'), react: import.meta.resolve('react'),
 }));
@@ -106,13 +106,18 @@ test('Mis envíos traduce todos los estados de la bandeja', () => {
   });
 });
 
-test('el banner muestra el pulso con hora de Chile y distingue conexión y ausencia de pulso', () => {
+test('el banner muestra el pulso con fecha y hora de Chile y distingue conexión y ausencia de pulso', () => {
   const info = { mode: 'replica', source_environment: 'development', field_online: true, heartbeat_at: '2026-11-26T17:32:10Z' };
-  const now = Date.parse(info.heartbeat_at) + 8000;
-  assert.equal(freshnessText(info, now), 'Datos del campo al 14:32:10 (hace 8 s)');
-  assert.equal(freshnessText(info, now + 1000), 'Datos del campo al 14:32:10 (hace 9 s)');
-  assert.equal(freshnessText({ ...info, field_online: false }, now), 'Campo sin conexión desde 14:32 · mostrando lo último recibido');
-  assert.equal(freshnessText({ ...info, heartbeat_at: null, field_online: false }, now), 'Campo sin conexión · esperando el primer registro');
-  assert.equal(freshnessText({ ...info, mode: 'field' }, now), '');
-  assert.equal(freshnessText({ mode: 'off' }, now), '');
+  assert.equal(freshnessText(info), 'Datos del campo al 26-11-2026, 14:32:10');
+  assert.equal(freshnessText({ ...info, field_online: false }), 'Campo sin conexión desde 26-11-2026, 14:32:10 · mostrando lo último recibido');
+  assert.equal(freshnessText({ ...info, heartbeat_at: null, field_online: false }), 'Campo sin conexión · esperando el primer registro');
+  assert.equal(freshnessText({ ...info, mode: 'field' }), '');
+  assert.equal(freshnessText({ mode: 'off' }), '');
+});
+
+test('las duraciones de conexión se leen en días, horas y minutos', () => {
+  assert.equal(durationText(59), 'Menos de 1 min');
+  assert.equal(durationText(60), '1 min');
+  assert.equal(durationText(7200), '2 h');
+  assert.equal(durationText(2 * 86400 + 3 * 3600 + 5 * 60 + 30), '2 d 3 h 5 min');
 });

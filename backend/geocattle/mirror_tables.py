@@ -41,6 +41,7 @@ FIELD_ONLY = frozenset({
 
 SERVER_ONLY = frozenset({
     'mirror_outbox', 'mirror_totp_use', 'mirror_audit_log', 'mirror_notification_reads',
+    'mirror_connections',
 })
 
 # El servidor también tiene sus propias filas en estas tablas (no replicadas).

@@ -21,6 +21,10 @@ export type MirrorSubmission = {
   outbox_id: string; kind: 'admin_order' | 'remote_change' | 'draft_revision' | 'support_request'; created_at: string;
   farm_id: string | null; status: SubmissionStatus; result?: { reason?: string; detail?: unknown } | null;
 };
+export type MirrorConnection = {
+  started_at: string; last_received_at: string; online: boolean; disconnected_at: string | null; reconnected_at: string | null;
+  connected_seconds: number; disconnected_seconds: number | null;
+};
 export type DraftAction = 'animal_profile' | 'health_record' | 'health_schedule';
 export type ChangeDraft = {
   id: string; action: DraftAction; animal_id: string | null; payload: Record<string, unknown>;

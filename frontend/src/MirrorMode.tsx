@@ -1,11 +1,11 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import { Info, Radio, WifiOff } from 'lucide-react';
 import { date, formatApiDetail, useData } from './api';
 import { Pagination } from './PagesAnimals';
-import { Badge, Empty, ErrorNotice, Loading, PageTitle, Panel } from './ui';
+import { Badge, Empty, ErrorNotice, Loading, PageTitle, Panel, PanelTitle } from './ui';
 import type { List, User } from './types';
-import type { MirrorInfo, MirrorSubmission } from './v3types';
-import { canWrite, fieldOnlyMessage, freshnessText, mirrorPollInterval, submissionLabels, type WriteFeature } from './mirror';
+import type { MirrorConnection, MirrorInfo, MirrorSubmission } from './v3types';
+import { canWrite, durationText, fieldDateTime, fieldOnlyMessage, freshnessText, mirrorPollInterval, submissionLabels, type WriteFeature } from './mirror';
 
 export const MirrorContext = createContext<{ info?: MirrorInfo; role?: User['role'] }>({});
 
@@ -20,18 +20,11 @@ export function useMirror() {
 }
 
 export function MirrorBanner({ info }: { info: MirrorInfo }) {
-  const [now, setNow] = useState(Date.now);
-  const online = info.mode === 'replica' && info.field_online && !!info.heartbeat_at;
-  useEffect(() => {
-    if (!online) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [online]);
   if (info.mode !== 'replica') return null;
+  const online = info.field_online && !!info.heartbeat_at;
   const Icon = online ? Radio : WifiOff;
   return <div className={`mirror-banner${online ? '' : ' mirror-banner-offline'}`}>
-    <Icon size={17} aria-hidden="true" /><span>{freshnessText(info, now)}</span>
+    <Icon size={17} aria-hidden="true" /><span>{freshnessText(info)}</span>
   </div>;
 }
 
@@ -72,6 +65,43 @@ export function MirrorSubmissions({ user, onOpenDrafts }: { user: User; onOpenDr
       </div> : !submissions.error && <Empty title="Todavía no tienes envíos" />}
       {submissions.data && (offset > 0 || submissions.data.total > limit) &&
         <Pagination offset={offset} limit={limit} count={submissions.data.items.length} total={submissions.data.total} onChange={setOffset} />}
+    </Panel>
+  </>;
+}
+
+export function MirrorConnections() {
+  const [offset, setOffset] = useState(0);
+  const limit = 25;
+  const connections = useData<List<MirrorConnection> & { first_received_at: string | null }>(
+    `/mirror/connections?limit=${limit}&offset=${offset}`, mirrorPollInterval);
+  const data = connections.data;
+  return <>
+    <PageTitle eyebrow="GOBERNANZA DE PLATAFORMA" title="Conexión del campo"
+      description="Cuándo transmitió el PC del campo a este servidor y cuándo se desconectó." />
+    <Panel>
+      <PanelTitle title="Historial de conexión" subtitle={data?.first_received_at
+        ? `Primer registro recibido: ${fieldDateTime(data.first_received_at)} · hora de Chile` : 'Hora de Chile'} />
+      <ErrorNotice error={connections.error} retry={connections.reload} />
+      {connections.loading && !data ? <Loading label="Cargando el historial de conexión…" /> : data?.items.length ? <div className="table-scroll">
+        <table className="card-table" aria-label="Historial de conexión del campo">
+          <thead><tr>
+            <th scope="col">Estado</th><th scope="col">Primer registro</th><th scope="col">Tiempo transmitiendo</th>
+            <th scope="col">Desconectado desde</th><th scope="col">Tiempo desconectado</th><th scope="col">Reconexión</th>
+          </tr></thead>
+          <tbody>{data.items.map(item => <tr key={item.started_at}>
+            <td><Badge status={item.online ? 'normal' : item.reconnected_at ? 'unknown' : 'critical'}>
+              {item.online ? 'Transmitiendo' : item.reconnected_at ? 'Finalizado' : 'Desconectado'}
+            </Badge></td>
+            <td data-label="Primer registro">{fieldDateTime(item.started_at)}</td>
+            <td data-label="Tiempo transmitiendo">{durationText(item.connected_seconds)}</td>
+            <td data-label="Desconectado desde">{item.disconnected_at ? fieldDateTime(item.disconnected_at) : '—'}</td>
+            <td data-label="Tiempo desconectado">{item.disconnected_seconds == null ? '—' : durationText(item.disconnected_seconds)}</td>
+            <td data-label="Reconexión">{item.reconnected_at ? fieldDateTime(item.reconnected_at) : '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : !connections.error && <Empty title="Todavía no se reciben registros del campo" />}
+      {data && (offset > 0 || data.total > limit) &&
+        <Pagination offset={offset} limit={limit} count={data.items.length} total={data.total} onChange={setOffset} />}
     </Panel>
   </>;
 }

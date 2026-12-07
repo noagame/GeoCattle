@@ -38,18 +38,26 @@ export const submissionLabels: Record<SubmissionStatus, string> = {
   failed: 'Falló al aplicar',
 };
 
-const chileTime = (seconds: boolean) => new Intl.DateTimeFormat('es-CL', {
-  timeZone: 'America/Santiago', hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
-  ...(seconds ? { second: '2-digit' } : {}),
+const chileDateTime = new Intl.DateTimeFormat('es-CL', {
+  timeZone: 'America/Santiago', hourCycle: 'h23', day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
 });
-const timeWithSeconds = chileTime(true);
-const timeWithMinutes = chileTime(false);
 
-export function freshnessText(info: MirrorInfo, now: number) {
+export function fieldDateTime(value: string) {
+  return chileDateTime.format(Date.parse(value));
+}
+
+export function durationText(seconds: number) {
+  if (seconds < 60) return 'Menos de 1 min';
+  const minutes = Math.floor(seconds / 60);
+  const parts = [[Math.floor(minutes / 1440), 'd'], [Math.floor(minutes / 60) % 24, 'h'], [minutes % 60, 'min']] as const;
+  return parts.filter(([amount]) => amount).map(([amount, unit]) => `${amount} ${unit}`).join(' ');
+}
+
+export function freshnessText(info: MirrorInfo) {
   if (info.mode !== 'replica') return '';
-  const heartbeat = info.heartbeat_at ? Date.parse(info.heartbeat_at) : NaN;
-  if (!Number.isFinite(heartbeat)) return 'Campo sin conexión · esperando el primer registro';
-  if (!info.field_online) return `Campo sin conexión desde ${timeWithMinutes.format(heartbeat)} · mostrando lo último recibido`;
-  const elapsed = Math.max(0, Math.floor((now - heartbeat) / 1000));
-  return `Datos del campo al ${timeWithSeconds.format(heartbeat)})`;
+  if (!info.heartbeat_at) return 'Campo sin conexión · esperando el primer registro';
+  const heartbeat = fieldDateTime(info.heartbeat_at);
+  return info.field_online ? `Datos del campo al ${heartbeat}`
+    : `Campo sin conexión desde ${heartbeat} · mostrando lo último recibido`;
 }

@@ -19,7 +19,7 @@ El formulario es el mismo en **Reglas del predio**. Ambos accesos consultan y gu
 
 Se corrigió el texto antiguo que describía la proximidad como distancia entre animales. La regla existente usa la distancia al borde de la geocerca; no se cambió su cálculo.
 
-Temperatura y actividad conservan la validación preventiva del servidor para operación en terreno. En desarrollo, `PROTOTYPE_TEMPERATURE_ENABLED=true` habilita el interruptor de temperatura para pruebas con las lecturas del collar. El dueño o administrador todavía debe marcar la casilla y guardar en el predio correspondiente. El permiso de actividad sigue sujeto a la validación preventiva. El panel mantiene los umbrales editables aun cuando sus interruptores estén bloqueados.
+Temperatura y actividad conservan la validación preventiva del servidor para operación en terreno. En desarrollo, `PROTOTYPE_TEMPERATURE_ENABLED=true` y `PROTOTYPE_ACTIVITY_ENABLED=true` habilitan por separado los interruptores de temperatura y de actividad con las lecturas del collar. El dueño o administrador todavía debe marcar la casilla y guardar en el predio correspondiente. El panel mantiene los umbrales editables aun cuando sus interruptores estén bloqueados.
 
 Las reglas automáticas de vigencia de posición, ausencia de comunicación y dos posiciones exteriores consecutivas se explican al pie del formulario y mantienen su comportamiento. No son campos nuevos configurables en esta entrega.
 
@@ -42,7 +42,8 @@ GET y PUT `/api/v1/settings` devuelven los campos habituales y:
     "environment": "development",
     "preventive_rules_validated": false,
     "preventive_rules_allowed": false,
-    "temperature_rule_allowed": false
+    "temperature_rule_allowed": false,
+    "activity_rule_allowed": false
   }
 }
 ```

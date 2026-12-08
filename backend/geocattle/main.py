@@ -32,7 +32,7 @@ from .report_exports import CsvDelimiter, EXPORT_LIMIT, ExportFormat, export_res
 from .schemas import *
 from .farm_access import OUTSIDE_FARM, active_farm, can, entity, operator, owner
 from .security import admin_login_requires_mfa, current_user, service_auth, create_session, token_hash, verify_password, hash_password
-from .domain import ingest, append_audit, freshness, at_time, check_timeouts, clear_animal_monitoring, resolve_assignment_events, reset_pasture_monitoring, temperature_alert, low_activity_alert
+from .domain import ingest, append_audit, freshness, at_time, check_timeouts, clear_animal_monitoring, resolve_assignment_events, reset_pasture_monitoring
 from .settings import settings
 
 api_docs_enabled = settings().app_env != 'production'
@@ -549,7 +549,8 @@ def settings_response(r,user):
         "environment":config.app_env,
         "preventive_rules_validated":config.preventive_rules_validated,
         "preventive_rules_allowed":config.preventive_rules_allowed,
-        "temperature_rule_allowed":config.temperature_rule_allowed}}
+        "temperature_rule_allowed":config.temperature_rule_allowed,
+        "activity_rule_allowed":config.activity_rule_allowed}}
 
 @api.get("/settings")
 def get_settings(user=Depends(current_user),db=Depends(get_db, scope="function")):
@@ -557,17 +558,6 @@ def get_settings(user=Depends(current_user),db=Depends(get_db, scope="function")
     r=db.get(RuleSettings,user.farm_id)
     if not r:raise HTTPException(503,"Reglas no inicializadas")
     return settings_response(r,user)
-@api.post("/settings/preview")
-def preview_sensor_rules(body:SensorPreviewIn,user=Depends(owner)):
-    if not user.farm_id:raise HTTPException(409,"Selecciona un predio autorizado para probar las reglas")
-    temp=temperature_alert(body.surface_temperature_c,body.temperature_high_c)
-    activity=low_activity_alert(body.activity_average,body.activity_low_threshold)
-    return {
-        "temperature":"missing_data" if temp is None else "alert" if temp else "clear",
-        "activity":"missing_data" if activity is None else "incomplete_window" if not body.activity_window_complete else "alert" if activity else "clear",
-        "activity_window_minutes":body.activity_window_minutes,
-    }
-
 @api.put("/settings")
 def update_settings(body:SettingsIn,user=Depends(owner),db=Depends(get_db, scope="function")):
     if not user.farm_id:raise HTTPException(409,"Selecciona un predio autorizado para configurar las reglas")
@@ -576,7 +566,7 @@ def update_settings(body:SettingsIn,user=Depends(owner),db=Depends(get_db, scope
     if r.version!=body.expected_version:raise HTTPException(409,"Versión de reglas obsoleta")
     config=settings()
     if ((body.temperature_enabled and not config.temperature_rule_allowed)
-            or (body.activity_enabled and not config.preventive_rules_allowed)):
+            or (body.activity_enabled and not config.activity_rule_allowed)):
         raise HTTPException(422,"Sensores preventivos requieren validación de campo PREVENTIVE_RULES_VALIDATED")
     before=settings_json(r)
     for k,v in body.model_dump(exclude={"expected_version"}).items():setattr(r,k,v)

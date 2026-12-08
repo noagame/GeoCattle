@@ -249,12 +249,12 @@ Para cambiar de app autenticadora, abre **Mi perfil → Seguridad y acceso → R
 
 El administrador crea cuentas de dueños. El dueño invita a trabajadores y veterinarios desde Equipo y permisos. Cada invitado activa su cuenta con un enlace de uso único y vencimiento. Con SMTP configurado, GeoCattle envía el enlace por correo y muestra el estado del envío. Sin SMTP, o si el envío falla, el dueño comparte el enlace manualmente. Comprueba la configuración con `scripts/account_maintenance.py smtp-test --to CORREO` antes de activar `INVITATION_EMAIL_ENABLED`. [Correo SMTP](docs/OPERACION.md)
 
-En **Alertas y atención → Configurar alertas**, dueño y administrador pueden editar y guardar los parámetros del predio. Trabajador y veterinario mantienen consulta y atención. **Probar alertas de sensores** usa lecturas simuladas y los valores visibles en el formulario antes de guardarlos. Los resultados de la prueba quedan en pantalla.
+En **Alertas y atención → Configurar alertas**, dueño y administrador pueden editar y guardar los parámetros del predio. Trabajador y veterinario mantienen consulta y atención. El listado abre con las alertas activas. El filtro **Condición técnica** muestra las resueltas o todas.
 
 - **Temperatura superficial.** Una lectura nueva igual o superior al umbral abre la alerta. Una lectura inferior la resuelve.
 - **Actividad reducida.** Un promedio inferior al mínimo durante una ventana completa de lecturas abre la alerta. Una ventana completa cuyo promedio se recupera la resuelve.
 - **Activación en terreno.** La activación operativa de temperatura y actividad requiere `PREVENTIVE_RULES_VALIDATED=true`. Al desactivar una regla, las alertas vigentes de ese tipo pasan al historial como resueltas y conservan su evidencia.
-- **Prueba térmica del prototipo.** Con `APP_ENV=development`, agrega `PROTOTYPE_TEMPERATURE_ENABLED=true` al archivo privado de entorno (`.env.academic` en Windows nativo o `.env.docker` en Docker físico) y aplica la configuración reiniciando la API. Recarga el panel, activa **Temperatura superficial elevada** y guarda. El valor es `false` por defecto. Esta opción se limita a la regla térmica en desarrollo. [Configuración de alertas](docs/CONFIGURACION_ALERTAS.md).
+- **Temperatura y actividad en el prototipo.** Con `APP_ENV=development`, agrega `PROTOTYPE_TEMPERATURE_ENABLED=true` o `PROTOTYPE_ACTIVITY_ENABLED=true` al archivo privado de entorno (`.env.academic` en Windows nativo o `.env.docker` en Docker físico) y aplica la configuración reiniciando la API. Recarga el panel, activa **Temperatura superficial elevada** o **Actividad reducida** y guarda. Ambas opciones son `false` por defecto y se limitan a desarrollo. [Configuración de alertas](docs/CONFIGURACION_ALERTAS.md).
 
 ### Mapa local y traslado de collares
 

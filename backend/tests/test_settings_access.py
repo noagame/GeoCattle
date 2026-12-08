@@ -19,6 +19,7 @@ pytestmark = pytest.mark.skipif(not os.environ.get('TEST_DATABASE_URL'), reason=
 def unvalidated_preventive_sensors(monkeypatch):
     monkeypatch.setattr(settings(), 'preventive_rules_validated', False)
     monkeypatch.setattr(settings(), 'prototype_temperature_enabled', False)
+    monkeypatch.setattr(settings(), 'prototype_activity_enabled', False)
 
 
 def rule_payload(version=1, **overrides):
@@ -54,6 +55,7 @@ def test_settings_capabilities_and_write_permissions_match_actor(v3, profile, ca
         'preventive_rules_validated': False,
         'preventive_rules_allowed': settings().app_env == 'simulation',
         'temperature_rule_allowed': settings().app_env == 'simulation',
+        'activity_rule_allowed': settings().app_env == 'simulation',
     }
     changed = client.put('/api/v1/settings', json=rule_payload(before.json()['version']))
     assert changed.status_code == (200 if can_edit else 403), changed.text
@@ -112,54 +114,31 @@ def test_validated_flag_exposes_capability_and_allows_preventive_rules(v3, monke
     assert response.json()['capabilities']['preventive_rules_allowed'] is True
 
 
-def test_prototype_enables_only_temperature_for_an_authorized_profile(development_v3, monkeypatch):
+@pytest.mark.parametrize('rule,other', [('temperature', 'activity'), ('activity', 'temperature')])
+def test_prototype_enables_only_the_selected_rule_for_an_authorized_profile(development_v3, monkeypatch, rule, other):
     v3 = development_v3
-    monkeypatch.setattr(settings(), 'prototype_temperature_enabled', True)
+    monkeypatch.setattr(settings(), f'prototype_{rule}_enabled', True)
     owner = v3.client('owner')
     initial = owner.get('/api/v1/settings').json()
-    assert initial['capabilities']['temperature_rule_allowed'] is True
+    assert initial['capabilities'][f'{rule}_rule_allowed'] is True
+    assert initial['capabilities'][f'{other}_rule_allowed'] is False
     assert initial['capabilities']['preventive_rules_validated'] is False
     assert initial['capabilities']['preventive_rules_allowed'] is False
-    assert initial['temperature_enabled'] is False
+    assert initial[f'{rule}_enabled'] is False
 
-    payload = rule_payload(initial['version'], temperature_enabled=True)
+    payload = rule_payload(initial['version'], **{f'{rule}_enabled': True})
     assert v3.client('worker').put('/api/v1/settings', json=payload).status_code == 403
-    assert owner.put('/api/v1/settings', json={**payload, 'activity_enabled': True}).status_code == 422
+    assert owner.put('/api/v1/settings', json={**payload, f'{other}_enabled': True}).status_code == 422
     saved = owner.put('/api/v1/settings', json=payload)
     assert saved.status_code == 200, saved.text
-    assert saved.json()['temperature_enabled'] is True
-    assert saved.json()['activity_enabled'] is False
+    assert saved.json()[f'{rule}_enabled'] is True
+    assert saved.json()[f'{other}_enabled'] is False
     assert len(audit_updates(v3)) == 1
 
 
-def test_prototype_temperature_switch_cannot_replace_production_validation():
-    config = Settings.model_construct(app_env='production', prototype_temperature_enabled=True)
-    assert config.temperature_rule_allowed is False
-
-
-def test_sensor_preview_matches_thresholds_without_changing_farm_settings_or_events(v3):
-    client = v3.client('owner')
-    before = client.get('/api/v1/settings').json()
-    events_before = client.get('/api/v1/events').json()
-    sample = {'temperature_high_c': 40, 'surface_temperature_c': 40, 'activity_low_threshold': .05,
-              'activity_average': .01, 'activity_window_minutes': 12, 'activity_window_complete': True}
-    for inputs, expected in [
-        ({}, ('alert', 'alert')),
-        ({'surface_temperature_c': 39.9, 'activity_average': .05}, ('clear', 'clear')),
-        ({'surface_temperature_c': None, 'activity_window_complete': False}, ('missing_data', 'incomplete_window')),
-        ({'temperature_high_c': None, 'activity_average': None}, ('missing_data', 'missing_data')),
-    ]:
-        response = client.post('/api/v1/settings/preview', json={**sample, **inputs})
-        assert response.status_code == 200, response.text
-        result = response.json()
-        assert (result['temperature'], result['activity']) == expected and result['activity_window_minutes'] == 12
-    assert client.post('/api/v1/settings/preview', json={**sample, 'activity_window_minutes': 0}).status_code == 422
-    assert selected_admin(v3).post('/api/v1/settings/preview', json=sample).status_code == 200
-    assert v3.client('worker').post('/api/v1/settings/preview', json=sample).status_code == 403
-    assert v3.client('vet').post('/api/v1/settings/preview', json=sample).status_code == 403
-    assert client.get('/api/v1/settings').json() == before
-    assert client.get('/api/v1/events').json() == events_before
-    assert audit_updates(v3) == []
+def test_prototype_switches_cannot_replace_production_validation():
+    config = Settings.model_construct(app_env='production', prototype_temperature_enabled=True, prototype_activity_enabled=True)
+    assert config.temperature_rule_allowed is False and config.activity_rule_allowed is False
 
 
 def test_settings_stale_version_does_not_overwrite_current_rules(v3):

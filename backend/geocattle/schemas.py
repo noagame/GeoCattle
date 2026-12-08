@@ -108,17 +108,10 @@ class ActionIn(Strict):
 class ConfigIn(Strict):
     interval_seconds: int = Field(ge=30,le=86400)
     expected_version: int = Field(ge=0)
-class SensorThresholds(Strict):
+class SettingsIn(Strict):
     temperature_high_c: float | None = Field(default=None,ge=-60,le=100)
     activity_low_threshold: float | None = Field(default=None,ge=0,le=1000000)
     activity_window_minutes: int = Field(ge=1,le=1440)
-
-class SensorPreviewIn(SensorThresholds):
-    surface_temperature_c: float | None = Field(default=None,ge=-60,le=100)
-    activity_average: float | None = Field(default=None,ge=0,le=1000000)
-    activity_window_complete: bool
-
-class SettingsIn(SensorThresholds):
     expected_version: int = Field(ge=1)
     battery_low_mv: int = Field(ge=0,le=20000)
     proximity_meters: float = Field(ge=0,le=1000)

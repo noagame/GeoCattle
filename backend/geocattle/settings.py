@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     mqtt_spool_path: str = "/data/mqtt-spool.sqlite3"
     preventive_rules_validated: bool = False
     prototype_temperature_enabled: bool = False
+    prototype_activity_enabled: bool = False
     notification_webhook_url: str | None = None
     notification_webhook_token: str | None = Field(default=None, repr=False)
     notification_max_attempts: int = 3
@@ -180,6 +181,10 @@ class Settings(BaseSettings):
     @property
     def temperature_rule_allowed(self) -> bool:
         return self.preventive_rules_allowed or (self.app_env == "development" and self.prototype_temperature_enabled)
+
+    @property
+    def activity_rule_allowed(self) -> bool:
+        return self.preventive_rules_allowed or (self.app_env == "development" and self.prototype_activity_enabled)
 
 @lru_cache
 def settings() -> Settings:

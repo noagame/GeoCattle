@@ -252,15 +252,6 @@ class Runner:
         samples=call('/hardware/overview');self.check('Vista hardware acepta datos simulados',bool(samples['items']) and any(x['latest'] and x['latest']['source']=='sim' for x in samples['items']))
         daily=call('/hardware/daily?days=2');self.check('Resumen diario responde con zona horaria',daily.get('timezone')=='America/Santiago' and bool(daily['items']))
         receiver=call('/hardware/receiver');self.check('Sin USB se declara no disponible',receiver.get('available') is False and receiver.get('connected') is False)
-        old_settings=call('/settings')
-        sample={'temperature_high_c':40,'surface_temperature_c':40,'activity_low_threshold':0.05,
-                'activity_average':0.01,'activity_window_minutes':2,'activity_window_complete':True}
-        request=Request(self.base+'/api/v1/settings/preview',data=json.dumps(sample).encode(),
-                        headers={'Content-Type':'application/json','X-CSRF-Token':session['csrf_token']})
-        with opener.open(request,timeout=20) as response:
-            preview=json.load(response)
-        self.check('Simulacion de alertas sin modificar umbrales',preview.get('temperature')=='alert'
-                   and preview.get('activity')=='alert' and call('/settings')==old_settings)
         request=Request(self.base+'/api/v1/auth/logout',data=b'',method='POST',headers={'X-CSRF-Token':session['csrf_token']})
         with opener.open(request,timeout=20) as response:self.check('Sesion de comprobacion cerrada',response.status==204)
 

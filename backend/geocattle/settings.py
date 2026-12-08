@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     mirror_mode: Literal["off", "field", "replica"] = "off"
     mirror_sync_key: str = Field(default="", repr=False)
     mirror_server_url: str = ""
+    mirror_public_url: str = ""
     mirror_access_id: str = Field(default="", repr=False)
     mirror_access_secret: str = Field(default="", repr=False)
     mirror_remote_admin: bool = True
@@ -125,6 +126,10 @@ class Settings(BaseSettings):
                 raise ValueError("MIRROR_SERVER_URL requiere HTTPS. HTTP local se admite en desarrollo y simulación.")
             if bool(self.mirror_access_id) != bool(self.mirror_access_secret):
                 raise ValueError("MIRROR_ACCESS_ID y MIRROR_ACCESS_SECRET deben configurarse juntos")
+            # Dirección web que abre el invitado; con túnel SSH la bandeja usa loopback y no sirve para esto.
+            self.mirror_public_url = self.mirror_public_url.strip().rstrip("/")
+            if self.mirror_public_url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d{1,5})?", self.mirror_public_url):
+                raise ValueError("MIRROR_PUBLIC_URL debe ser https://DOMINIO, sin ruta")
         if self.local_admin_password_only and self.app_env != "development":
             raise ValueError("LOCAL_ADMIN_PASSWORD_ONLY requiere APP_ENV=development")
         if self.simulation_enabled and self.app_env != "simulation":

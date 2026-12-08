@@ -17,6 +17,9 @@ def verify_password(encoded,password):
     try: return hasher.verify(encoded,password)
     except (VerifyMismatchError,InvalidHashError,VerificationError): return False
 def token_hash(token): return hmac.new(settings().session_secret.encode(),token.encode(),hashlib.sha256).hexdigest()
+def invitation_hash(token):
+    # Sin SESSION_SECRET: el PC y el servidor espejo deben reconocer el mismo enlace (token aleatorio de 320 bits).
+    return hashlib.sha256(token.encode()).hexdigest()
 def create_session(db,user):
     token=secrets.token_urlsafe(48)
     session=LoginSession(token_hash=token_hash(token),user_id=user.id,active_farm_id=user.farm_id,authenticated_at=utcnow(),last_seen_at=utcnow(),csrf_token=secrets.token_urlsafe(32),expires_at=utcnow()+timedelta(hours=settings().session_hours))

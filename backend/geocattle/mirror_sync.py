@@ -24,8 +24,8 @@ _RESULT_FIELDS = frozenset({'id', 'status', 'detail', 'request_id', 'request_sta
 
 class Submission(BaseModel):
     id: UUID
-    kind: Literal['admin_order', 'remote_change', 'draft_revision', 'support_request']
-    actor_id: UUID
+    kind: Literal['admin_order', 'remote_change', 'draft_revision', 'support_request', 'enrolment']
+    actor_id: UUID | None
     farm_id: UUID | None
     method: Literal['POST', 'PUT', 'PATCH', 'DELETE']
     path: str = Field(max_length=250)
@@ -72,7 +72,7 @@ def replay_request(db, item):
     try:
         body = unseal(declaration, body)
     except ValueError:
-        return 422, {'detail': 'Contraseña de la orden de alta inválida'}
+        return 422, {'detail': 'Datos protegidos del envío inválidos'}
 
     from .main import app
 

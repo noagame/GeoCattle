@@ -131,7 +131,7 @@ def test_invitation_and_acceptance_over_ssl_with_retry(v3, smtp_server, monkeypa
         'invitation_email_enabled': True, 'invitation_base_url': 'https://192.168.1.25:8445',
         'smtp_host': 'localhost', 'smtp_port': smtp_server.server_address[1], 'smtp_tls_mode': 'ssl',
         'smtp_username': SMTP_USER, 'smtp_password': SMTP_PASSWORD, 'smtp_from': SMTP_USER,
-        'smtp_timeout_seconds': 3,
+        'smtp_timeout_seconds': 3, 'mirror_mode': 'field', 'mirror_public_url': 'https://geo.example.test',
     }.items():
         monkeypatch.setattr(config, key, value)
     owner = v3.client('owner')
@@ -152,6 +152,8 @@ def test_invitation_and_acceptance_over_ssl_with_retry(v3, smtp_server, monkeypa
     assert v3.db.execute(invitation_status, mail).one() == ('sent', 2, None)
     assert invite['invitation_url'].startswith('https://192.168.1.25:8445/#enrol=')
     assert invite['invitation_url'] in smtp_server.messages[0].get_content()
+    assert invite['invitation_public_url'] == f"https://geo.example.test/#enrol={invite['invitation_token']}"
+    assert invite['invitation_public_url'] in smtp_server.messages[0].get_content()
     visitor = v3.client('worker', login=False)
     accepted = visitor.post('/api/v1/v3/enrol', json={
         'token': invite['invitation_token'], 'password': PASSWORD, 'full_name': 'Colaborador de prueba'})

@@ -15,7 +15,7 @@ MIRROR = frozenset({
     # Cuentas, predios y permisos.
     'farms', 'users', 'owner_accounts', 'platform_admins', 'roles', 'permissions',
     'role_permissions', 'farm_memberships', 'trust_grants', 'mfa_factors', 'features',
-    'farm_features',
+    'farm_features', 'invitations',
     # Territorio y rebaño.
     'sectors', 'geofences', 'geofence_sectors', 'pasture_assignments', 'animals',
     'animal_holdings', 'animal_states', 'animal_measurements', 'animal_reports',
@@ -35,7 +35,7 @@ MIRROR = frozenset({
 })
 
 FIELD_ONLY = frozenset({
-    'login_sessions', 'auth_challenges', 'account_tokens', 'mfa_recovery_codes', 'invitations',
+    'login_sessions', 'auth_challenges', 'account_tokens', 'mfa_recovery_codes',
     'invitation_mail', 'request_metrics', 'schema_migrations',
 })
 

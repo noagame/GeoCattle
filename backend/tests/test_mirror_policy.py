@@ -28,6 +28,11 @@ def test_mirror_settings_and_production_isolation():
     for url in ('', 'http://mirror.example.invalid', 'https://user:pass@mirror.example.invalid', 'https://localhost:bad'):
         with pytest.raises(ValidationError, match='MIRROR_SERVER_URL'):
             Settings(**base, mirror_mode='field', mirror_sync_key=KEY, mirror_server_url=url)
+    field = {**base, 'mirror_mode': 'field', 'mirror_sync_key': KEY, 'mirror_server_url': 'http://127.0.0.1:18095'}
+    assert Settings(**field, mirror_public_url='https://geo.example.invalid/').mirror_public_url == 'https://geo.example.invalid'
+    for url in ('http://geo.example.invalid', 'https://user@geo.example.invalid', 'https://geo.example.invalid/#x'):
+        with pytest.raises(ValidationError, match='MIRROR_PUBLIC_URL'):
+            Settings(**field, mirror_public_url=url)
     production = {**base, 'app_env': 'production', 'cookie_secure': True,
                   'session_secret': KEY, 'ingest_key': KEY, 'local_admin_password_only': False}
     with pytest.raises(ValidationError, match='MIRROR_SERVER_URL'):
@@ -137,6 +142,8 @@ def test_mirror_contract_is_declared_on_the_routes():
         ('DELETE', DRAFTS + '/{ident}', 'draft_revision', ()),
         ('POST', DRAFTS + '/{ident}/submit', 'draft_revision', ()),
         ('POST', SUPPORT_REQUESTS, 'support_request', ()),
+        ('POST', v3 + '/enrol/preview', 'local', ()),
+        ('POST', v3 + '/enrol', 'enrolment', ('token', 'password')),
     }
 
 

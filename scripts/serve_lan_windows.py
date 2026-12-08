@@ -9,6 +9,7 @@ import socket
 import ssl
 import subprocess
 import sys
+from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 from cryptography import x509
@@ -16,7 +17,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from prototype_windows import ROOT, ensure_frontend, environment, listening
+from mirror import set_env_values
+from prototype_windows import CONFIG, ROOT, ensure_frontend, environment, listening, start_app
 
 
 PORT = 8445
@@ -73,6 +75,16 @@ def show_lan_url(url, ca_file):
     (public_ca.parent / 'GeoCattle-LAN-URL.txt').write_text(url + '/\n', encoding='utf-8')
     print(f'GeoCattle en la red local: {url}/', flush=True)
     print(f'Certificado público para los clientes: {public_ca}', flush=True)
+
+
+def use_lan_invitations(url, env, config=CONFIG):
+    """Los correos de invitación abren la URL LAN; una dirección pública configurada se conserva."""
+    host = urlsplit(env.get('INVITATION_BASE_URL', '')).hostname or ''
+    try:
+        local = host == 'localhost' or IPv4Address(host).is_loopback or is_local(IPv4Address(host))
+    except ValueError:
+        local = False
+    return local and bool(set_env_values(config, {'INVITATION_BASE_URL': url}))
 
 
 def name(label):
@@ -171,6 +183,10 @@ def main():
         ca_file, cert_file, key_file = tls_files(tls_directory, address)
     except (ValueError, OSError) as error:
         parser.error(str(error))
+    if use_lan_invitations(url, env):
+        print(f'Las invitaciones por correo usarán {url}/', flush=True)
+        start_app(reload_configuration=True)  # la API y el worker deben leer la misma URL
+        env = environment()
     os.environ.update(env, ALLOWED_ORIGINS=url, COOKIE_SECURE='true',
                       ADMIN_LOGIN_MFA='true', LOCAL_ADMIN_PASSWORD_ONLY='false')
     sys.path.insert(0, str(ROOT / 'backend'))

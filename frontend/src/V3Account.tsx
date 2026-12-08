@@ -3,6 +3,7 @@ import { Check, KeyRound, LockKeyhole, ShieldCheck, UserRound } from 'lucide-rea
 import qrcode from 'qrcode-generator';
 import { PasswordInput } from './PasswordInput';
 import { date, message, useData, write } from './api';
+import { isQueuedWrite } from './mirror';
 import { formatRoute } from './route';
 import { Detail, Empty, ErrorNotice, Loading, Modal, PageTitle, Panel, PanelTitle, Submit } from './ui';
 import type { Notify } from './App';
@@ -65,7 +66,7 @@ function ProfileForm({ initial, onSaved }: { initial: Profile; onSaved: () => vo
 type EnrolPreview = { email: string; role_code: 'worker' | 'veterinarian'; farm_name: string; expires_at: string; account_exists: boolean };
 export function EnrolPage({ token, onBack }: { token: string; onBack: () => void }) {
   const [preview, setPreview] = useState<EnrolPreview | null>(null); const [previewBusy, setPreviewBusy] = useState(true); const [previewError, setPreviewError] = useState(''); const [retry, setRetry] = useState(0);
-  const [name, setName] = useState(''); const [password, setPassword] = useState(''); const [repeat, setRepeat] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [done, setDone] = useState(false);
+  const [name, setName] = useState(''); const [password, setPassword] = useState(''); const [repeat, setRepeat] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [done, setDone] = useState(false); const [queued, setQueued] = useState(false);
   useEffect(() => {
     let alive = true;
     setPreview(null); setPreviewBusy(true); setPreviewError(''); setError(''); setDone(false); setName(''); setPassword(''); setRepeat('');
@@ -77,10 +78,10 @@ export function EnrolPage({ token, onBack }: { token: string; onBack: () => void
     event.preventDefault(); if (!preview || previewBusy) return;
     if (!preview.account_exists && password !== repeat) { setError('Las contraseñas no coinciden.'); return; }
     setBusy(true); setError('');
-    try { await write('/v3/enrol', { token, password, ...(!preview.account_exists ? { full_name: name } : {}) }); setPassword(''); setRepeat(''); setDone(true); }
+    try { const result = await write('/v3/enrol', { token, password, ...(!preview.account_exists ? { full_name: name } : {}) }); setQueued(isQueuedWrite(result)); setPassword(''); setRepeat(''); setDone(true); }
     catch (err) { setError(message(err)); } finally { setBusy(false); }
   }
-  return <main className="v3-enrol"><Panel><PanelTitle title="Invitación a GeoCattle" subtitle="Revisa el acceso que te ofrece el dueño antes de aceptarlo." action={<KeyRound size={22} />} />{done ? <Empty title="Acceso activado" description={`Ya puedes iniciar sesión con ${preview?.email ?? 'el correo de la invitación'} y tu contraseña.`} action={<button className="button primary" onClick={onBack}><Check size={17} />Ir al inicio de sesión</button>} /> : previewBusy ? <Loading label="Validando la invitación…" /> : !preview ? <div className="form-body"><ErrorNotice error={previewError || 'La invitación no está disponible.'} /><p>No se puede crear el acceso hasta validar una invitación vigente del dueño.</p><div className="form-actions"><button type="button" className="button secondary" onClick={onBack}>Volver</button><button type="button" className="button primary" onClick={() => setRetry(value => value + 1)}>Volver a comprobar</button></div></div> : <form className="form-body" onSubmit={submit}>
+  return <main className="v3-enrol"><Panel><PanelTitle title="Invitación a GeoCattle" subtitle="Revisa el acceso que te ofrece el dueño antes de aceptarlo." action={<KeyRound size={22} />} />{done ? <Empty title={queued ? 'Aceptación enviada' : 'Acceso activado'} description={queued ? `Podrás iniciar sesión con ${preview?.email ?? 'el correo de la invitación'} y tu contraseña cuando el PC del campo la confirme. Si está conectado, tarda alrededor de un minuto.` : `Ya puedes iniciar sesión con ${preview?.email ?? 'el correo de la invitación'} y tu contraseña.`} action={<button className="button primary" onClick={onBack}><Check size={17} />Ir al inicio de sesión</button>} /> : previewBusy ? <Loading label="Validando la invitación…" /> : !preview ? <div className="form-body"><ErrorNotice error={previewError || 'La invitación no está disponible.'} /><p>No se puede crear el acceso hasta validar una invitación vigente del dueño.</p><div className="form-actions"><button type="button" className="button secondary" onClick={onBack}>Volver</button><button type="button" className="button primary" onClick={() => setRetry(value => value + 1)}>Volver a comprobar</button></div></div> : <form className="form-body" onSubmit={submit}>
     <label>Correo invitado<input type="email" readOnly value={preview.email} autoComplete="username" /></label><dl className="enrol-invitation-summary"><div><dt>Perfil asignado por el dueño</dt><dd>{roleLabels[preview.role_code]}</dd></div><div><dt>Predio autorizado</dt><dd>{preview.farm_name}</dd></div><div><dt>Válida hasta</dt><dd>{date(preview.expires_at)}</dd></div></dl>
     {preview.account_exists ? <p className="notice">Ya tienes una cuenta. Usa tu contraseña actual para incorporar este predio. Tu nombre y contraseña se conservan.</p> : <label>Nombre completo<input required autoComplete="name" maxLength={150} value={name} onChange={e => setName(e.target.value)} /></label>}
     <PasswordInput label={preview.account_exists ? 'Contraseña actual' : 'Crea tu contraseña'} required autoComplete={preview.account_exists ? 'current-password' : 'new-password'} minLength={preview.account_exists ? 1 : 12} maxLength={256} value={password} onChange={e => setPassword(e.target.value)} hint={preview.account_exists ? 'La contraseña no se modifica al aceptar la invitación.' : 'Usa al menos 12 caracteres.'} />

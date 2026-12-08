@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 class Replay:
     db: Session
     outbox_id: UUID
-    actor_id: UUID
+    actor_id: UUID | None
     farm_id: UUID | None
     kind: str
 

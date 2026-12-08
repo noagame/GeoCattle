@@ -22,6 +22,11 @@ def invitation_url(token, cfg):
     return f"{cfg.invitation_base_url.rstrip('/')}/#enrol={token}"
 
 
+def invitation_public_url(token, cfg):
+    """Enlace al servidor espejo, o ``None`` si el PC no tiene uno configurado."""
+    return f"{cfg.mirror_public_url}/#enrol={token}" if cfg.mirror_mode == 'field' and cfg.mirror_public_url else None
+
+
 def queue_invitation(db, invitation_id, recipient, token):
     execute(db, """INSERT INTO invitation_mail(invitation_id,kind,recipient,encrypted_token)
         VALUES(:i,'invitation',:r,:t)""",
@@ -137,8 +142,10 @@ def process_invitation_mail(db):
         if item['kind'] == 'invitation':
             token = cipher().decrypt(bytes(item['encrypted_token'])).decode('ascii')
             message['Subject'] = 'Invitación a GeoCattle'
+            local, public = invitation_url(token, cfg), invitation_public_url(token, cfg)
+            links = f"{public}\n\nSi estás en la red local del predio, también puedes usar:\n{local}" if public else local
             message.set_content(f"Te invitaron a {farm} como {role}.\n\nAcepta tu invitación en GeoCattle:\n"
-                                f"{invitation_url(token, cfg)}\n\nEl enlace vence 48 horas después de su creación.")
+                                f"{links}\n\nLa invitación vence 48 horas después de su creación.")
         else:
             name = item['accepted_name'] or item['email']
             message['Subject'] = 'Invitación aceptada en GeoCattle'

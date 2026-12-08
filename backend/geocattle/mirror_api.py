@@ -41,7 +41,7 @@ def previous_change(db, user, path, payload):
     return previous
 
 
-def queue_write(request, db, user, body):
+def queue_write(request, db, user, body, *, ident=None):
     config = settings()
     if config.mirror_mode != 'replica':
         return None
@@ -57,8 +57,8 @@ def queue_write(request, db, user, body):
     previous = previous_change(db, user, path, payload) if target == 'change' else None
     if previous is not None:
         return JSONResponse(status_code=202, content={'queued': True, 'outbox_id': str(previous['id']), 'status': 'queued'})
-    ident = uuid4()
-    # Los campos protegidos (la contraseña temporal del dueño) no quedan en claro en la cola ni en la auditoría.
+    ident = ident or uuid4()
+    # Los campos protegidos (contraseñas y enlaces de invitación) no quedan en claro en la cola ni en la auditoría.
     payload = seal(declaration, payload)
     try:
         encoded = json.dumps(payload, allow_nan=False)
@@ -163,6 +163,10 @@ def inbox(request: Request, limit: int = Query(50, ge=1, le=100), db=Depends(get
         raise HTTPException(404, 'Bandeja espejo no disponible')
     if not matches_secret_header(request, 'X-Mirror-Key', config.mirror_sync_key):
         raise HTTPException(401, 'Credencial de sincronización inválida')
+    # Con el resultado ya replicado, la bandeja no necesita conservar los secretos cifrados.
+    execute(db, """UPDATE mirror_outbox o SET body=o.body-'password'-'token'
+        WHERE o.body ?| ARRAY['password','token']
+          AND EXISTS (SELECT 1 FROM mirror_inbox_results r WHERE r.outbox_id=o.id)""")
     items = rows(db, """WITH pending AS (
         SELECT o.id FROM mirror_outbox o
         WHERE NOT EXISTS (SELECT 1 FROM mirror_inbox_results r WHERE r.outbox_id=o.id)

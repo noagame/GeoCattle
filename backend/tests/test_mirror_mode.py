@@ -16,7 +16,7 @@ from geocattle.main import app
 from geocattle.mirror_policy import CHANGES, CREATE_OWNER, DRAFTS, SUPPORT_REQUESTS, WRITE_DENIED
 from geocattle.mirror_tables import MIRROR as MIRROR_TABLES
 from geocattle.models import Animal, AnimalHolding, Farm, FarmMembership, MFAFactor, OwnerAccount, User, utcnow
-from geocattle.security import hash_password
+from geocattle.security import hash_password, invitation_hash
 from geocattle.settings import settings
 from geocattle.v3_security import cipher, execute, one, rows, totp
 
@@ -25,6 +25,7 @@ KEY = 'qa-fictitious-mirror-integration-key'
 PASSWORD = 'qa-fictitious-mirror-password'
 TOTP_SECRET = 'JBSWY3DPEHPK3PXP'
 MIRROR = '/api/v1/mirror'
+ENROL = '/api/v1/v3/enrol'
 
 
 @pytest.fixture
@@ -231,6 +232,77 @@ def test_personal_support_is_validated_private_and_replayed_once(mirror, monkeyp
         assert result['status'] == 'applied' and result['result']['request_id'] == outbox_id
         support, = owner.get(SUPPORT_REQUESTS).json()['items']
         assert support['id'] == outbox_id and support['status'] == 'pending'
+
+
+def issue_invitation(mirror, email, *, farm=None):
+    token, ident = f'qa-invitation-{uuid4()}', uuid4()
+    mirror.switch('field')
+    with mirror.db.begin() as db:
+        execute(db, """INSERT INTO invitations(id,farm_id,email,role_code,token_hash,invited_by,expires_at)
+            VALUES(:i,:f,:e,'worker',:t,:u,now()+interval '48 hours')""", i=ident, f=farm or mirror.farm, e=email,
+            t=invitation_hash(token), u=mirror.users['owner'].id)
+    mirror.switch('replica')
+    return ident, token
+
+
+def test_web_enrolment_is_validated_sealed_and_applied_once_in_the_field(mirror, monkeypatch):
+    email = f'{uuid4()}@qa.invalid'
+    ident, token = issue_invitation(mirror, email)
+    # Cada lado tiene su propio SESSION_SECRET.
+    monkeypatch.setattr(mirror.config, 'session_secret', 'qa-other-session-secret-of-the-server')
+    accept = {'token': token, 'password': PASSWORD, 'full_name': 'QA invitada'}
+    with TestClient(app) as client:
+        preview = client.post(ENROL + '/preview', json={'token': token})
+        assert preview.status_code == 200 and preview.json()['account_exists'] is False, preview.text
+        assert client.post(ENROL, json={**accept, 'token': 'x' * 40}).status_code == 401
+        assert client.post(ENROL, json={**accept, 'password': 'corta'}).status_code == 422
+        monkeypatch.setattr(mirror.config, 'mirror_remote_changes', False)
+        assert client.post(ENROL, json=accept).status_code == 403
+        monkeypatch.setattr(mirror.config, 'mirror_remote_changes', True)
+        assert queued(client.post(ENROL, json=accept)) == str(ident)
+        assert client.post(ENROL, json=accept).status_code == 409
+        assert client.post(ENROL + '/preview', json={'token': token}).status_code == 409
+        item, = inbox(client)
+        assert (item.id, item.kind, item.actor_id) == (ident, 'enrolment', None)
+        assert PASSWORD not in str(item.body) and token not in str(item.body)
+
+        mirror.switch('field')
+        assert mirror_sync.apply_submission(item) == 'applied'
+        assert mirror_sync.apply_submission(item) == 'applied'
+        with mirror.db.begin() as db:
+            member = one(db, """SELECT u.id,u.full_name,m.role_code,m.farm_id FROM users u
+                JOIN farm_memberships m ON m.user_id=u.id WHERE u.username=:e""", e=email)
+            assert (member['full_name'], member['role_code'], member['farm_id']) == ('QA invitada', 'worker', mirror.farm)
+            assert one(db, 'SELECT accepted_user_id FROM invitations WHERE id=:i', i=ident)['accepted_user_id'] == member['id']
+
+        mirror.switch('replica')
+        assert inbox(client) == []
+        with mirror.db.begin() as db:
+            assert one(db, 'SELECT body FROM mirror_outbox WHERE id=:i', i=ident)['body'] == {'full_name': 'QA invitada'}
+        assert client.post('/api/v1/auth/login', json={'username': email, 'password': PASSWORD}).status_code == 200
+
+
+def test_web_enrolment_checks_existing_password_and_field_rejects_revoked_invitation(mirror):
+    with mirror.db.begin() as db:
+        account = one(db, 'SELECT account_id FROM farms WHERE id=:f', f=mirror.farm)['account_id']
+    mirror.switch('off')
+    with mirror.db.begin() as db:
+        execute(db, 'UPDATE owner_accounts SET max_farms=2 WHERE id=:a', a=account)
+        other = Farm(id=uuid4(), account_id=account, name='QA segundo predio', environment='development')
+        db.add(other)
+    ident, token = issue_invitation(mirror, mirror.users['vet'].username, farm=other.id)
+    with TestClient(app) as client:
+        assert client.post(ENROL + '/preview', json={'token': token}).json()['account_exists'] is True
+        assert client.post(ENROL, json={'token': token, 'password': 'otra-contraseña-larga'}).status_code == 401
+        queued(client.post(ENROL, json={'token': token, 'password': PASSWORD}))
+        item, = inbox(client)
+        mirror.switch('field')
+        with mirror.db.begin() as db:
+            execute(db, 'UPDATE invitations SET revoked_at=now() WHERE id=:i', i=ident)
+        assert mirror_sync.apply_submission(item) == 'rejected'
+        with mirror.db.begin() as db:
+            assert one(db, 'SELECT id FROM farm_memberships WHERE farm_id=:f AND user_id=:u', f=other.id,
+                       u=mirror.users['vet'].id) is None
 
 
 def test_failed_replay_rolls_back_business_write_and_records_failure(mirror, monkeypatch):

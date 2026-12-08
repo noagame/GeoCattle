@@ -335,6 +335,8 @@ Luego el dueño actualiza el PC (`Abrir-GeoCattle.cmd` migra), ejecuta `mirror.p
 
 Si el servidor usa Caddy, sustituye `--profile cloudflare` por `--profile caddy` en el comando de arranque de esta actualización.
 
+Para que los invitados acepten desde la web, el dueño agrega `MIRROR_PUBLIC_URL=https://DOMINIO` a `.env.academic` después de `refresh` y reinicia GeoCattle en el PC. El correo se sigue enviando desde el PC; el servidor no necesita SMTP. [Correo de invitaciones](OPERACION.md#correo-smtp-de-invitaciones)
+
 ### Respaldos
 
 Los datos reales viven en el PC. La base del servidor es reconstruible con `resync`, por lo que el servidor no necesita su propio temporizador de respaldos. Basta conservar `/srv/GeoCattle/.env.pilot`, `/srv/GeoCattle/.runtime/` y los volúmenes Docker.

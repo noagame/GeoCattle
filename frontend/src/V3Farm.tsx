@@ -51,10 +51,11 @@ function TeamContent({ notify, admin }: { notify: Notify; admin: boolean }) {
     replica ? null : `/v3/invitations?view=${showExpired ? 'expired' : 'main'}`, 60000,
   );
   const trust = useData<List<Trust>>('/v3/trust');
-  const [editing, setEditing] = useState<Member | null>(null); const [inviting, setInviting] = useState(false); const [granting, setGranting] = useState(false); const [revoking, setRevoking] = useState<Trust | null>(null); const [link, setLink] = useState('');
+  const [editing, setEditing] = useState<Member | null>(null); const [inviting, setInviting] = useState(false); const [granting, setGranting] = useState(false); const [revoking, setRevoking] = useState<Trust | null>(null); const [link, setLink] = useState(''); const [publicLink, setPublicLink] = useState('');
   const refresh = () => { members.reload(); invites.reload(); trust.reload(); };
   function invitationCreated(result: Invitation) {
     setInviting(false);
+    setPublicLink(result.invitation_public_url ?? '');
     setShowExpired(false);
     refresh();
     if (result.invitation_token) setLink(result.invitation_url ?? `${location.origin}${location.pathname}${formatRoute({ page: 'enrol', token: result.invitation_token, legacy: true })}`);
@@ -75,9 +76,12 @@ function TeamContent({ notify, admin }: { notify: Notify; admin: boolean }) {
     <ErrorNotice error={invites.error} retry={invites.reload} />
     {link && !showExpired && <div className="notice v3-invite-link">
       <LinkIcon size={18} />
-      <label>Enlace de enrolamiento<input readOnly value={link} onFocus={e => e.currentTarget.select()} />
-        <small>Cópialo y entrégalo únicamente a la persona invitada.</small>
-      </label>
+      <div>
+        {publicLink && <label>Enlace por Internet<input readOnly value={publicLink} onFocus={e => e.currentTarget.select()} /></label>}
+        <label>{publicLink ? 'Enlace en la red local' : 'Enlace de enrolamiento'}<input readOnly value={link} onFocus={e => e.currentTarget.select()} />
+          <small>Cópialo y entrégalo únicamente a la persona invitada.</small>
+        </label>
+      </div>
     </div>}
     {invites.loading && !invites.data ? <Loading /> : invites.data?.items.length ? (
       <div className="table-scroll">

@@ -10,6 +10,7 @@ Destinos:
 - ``change``: cambio del rebaño; el tipo final depende del rol y la acción.
 - ``draft_revision``: borrador del veterinario.
 - ``support_request``: solicitud de soporte de cualquier cuenta.
+- ``enrolment``: aceptación de una invitación, sin sesión; la autoriza el token del enlace.
 
 Las escrituras sin declaración se rechazan en la réplica con ``WRITE_DENIED``.
 """
@@ -30,7 +31,7 @@ CREATE_OWNER = V3 + '/admin/owners'
 SUPPORT_REQUESTS = '/api/v1/auth/support-requests'
 CHANGE_ACTIONS = frozenset({'animal_profile', 'health_record', 'health_schedule'})
 WRITE_DENIED = 'Este cambio se registra en el PC del campo'
-TARGETS = frozenset({'local', 'admin_order', 'change', 'draft_revision', 'support_request'})
+TARGETS = frozenset({'local', 'admin_order', 'change', 'draft_revision', 'support_request', 'enrolment'})
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,7 @@ def kind_for(target, body, *, platform_admin, veterinarian):
         return target
     if target == 'draft_revision' and veterinarian:
         return target
-    if target == 'support_request':
+    if target in ('support_request', 'enrolment'):
         return target
     return None
 

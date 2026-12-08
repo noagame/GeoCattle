@@ -50,6 +50,7 @@
 - `mirror_sync.py` reproduce la petición en la API del campo con el transporte privado de `mirror_replay.py`. Revalida el actor y el predio. Confirma los cambios y el resultado en una transacción por UUID. Los borradores verifican la versión y el resultado de la revisión que precede a cada envío. [Contrato](../../docs/CONTRATO_API.md#modo-espejo)
 - «Mis envíos» sigue la decisión sobre la solicitud creada por el borrador mediante `request_id` en el resultado de la revisión. Para cambios enviados directamente usa `id` del resultado.
 - El alta de soporte en la réplica se encola como `support_request` con la cuenta autenticada y sin predio. El PC valida la cuenta activa y el cuerpo, usa el UUID del envío como folio y registra el envío como `applied` al crear el caso de soporte pendiente. `MIRROR_REMOTE_CHANGES` controla este envío.
+- `invitations` se replica y su token usa `invitation_hash`, sin `SESSION_SECRET`, para que PC y servidor reconozcan el mismo enlace. En la réplica `/v3/enrol` valida y encola un `enrolment` sin actor con el UUID de la invitación; el PC lo reproduce con la misma ruta. `/mirror/inbox` retira `token` y `password` cifrados de los envíos con resultado.
 
 ## Verificación
 

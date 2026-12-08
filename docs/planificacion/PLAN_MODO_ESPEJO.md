@@ -70,15 +70,15 @@ Cada tabla queda en una sola clase. Una prueba nueva hará fallar CI si una migr
 
 | Clase | Tablas | Regla |
 |---|---|---|
-| **Espejo** (se escribe solo en el PC y se replica) | farms, users, owner_accounts, platform_admins, roles, permissions, role_permissions, farm_memberships, trust_grants, mfa_factors, sectors, geofences, geofence_sectors, pasture_assignments, animals, animal_holdings, animal_states, animal_measurements, animal_reports, devices, device_configs, assignments, telemetry, telemetry_receptions, events, event_actions, rule_settings, notifications, notification_attempts, maintenance, health_events, health_treatments, health_schedules, change_requests, change_decisions, change_applications, sag_movements, movement_animals, movement_status_events, features, farm_features, gateways, gateway_candidates, gateway_bus_receipts, device_candidates, device_candidate_captures, receiver_status, support_requests, audit_log, schema_migrations*, change_drafts (nueva), mirror_heartbeat (nueva) | En el servidor, el usuario de la API solo tiene `SELECT`. |
-| **Solo PC** (no se replica) | login_sessions, auth_challenges, account_tokens, mfa_recovery_codes, invitations, invitation_mail, request_metrics | Sesiones, códigos y correos del campo. |
+| **Espejo** (se escribe solo en el PC y se replica) | farms, users, owner_accounts, platform_admins, roles, permissions, role_permissions, farm_memberships, invitations, trust_grants, mfa_factors, sectors, geofences, geofence_sectors, pasture_assignments, animals, animal_holdings, animal_states, animal_measurements, animal_reports, devices, device_configs, assignments, telemetry, telemetry_receptions, events, event_actions, rule_settings, notifications, notification_attempts, maintenance, health_events, health_treatments, health_schedules, change_requests, change_decisions, change_applications, sag_movements, movement_animals, movement_status_events, features, farm_features, gateways, gateway_candidates, gateway_bus_receipts, device_candidates, device_candidate_captures, receiver_status, support_requests, audit_log, schema_migrations*, change_drafts (nueva), mirror_heartbeat (nueva) | En el servidor, el usuario de la API solo tiene `SELECT`. |
+| **Solo PC** (no se replica) | login_sessions, auth_challenges, account_tokens, mfa_recovery_codes, invitation_mail, request_metrics | Sesiones, códigos y correos del campo. |
 | **Solo servidor** (nuevas, no se replican) | mirror_outbox (órdenes y solicitudes web), mirror_totp_use, mirror_audit_log, mirror_notification_reads, mirror_connections (períodos de recepción), más login_sessions, auth_challenges y request_metrics del servidor | El servidor escribe aquí y en nada más. |
 
 \* `schema_migrations` no se replica. Cada lado aplica sus migraciones, y la herramienta compara las versiones antes de replicar.
 
 A revisar al implementar:
 - `mfa_recovery_codes`: hoy queda solo en el PC, así que los códigos de recuperación solo sirven en el PC.
-- `invitations`: las invitaciones se crean y se envían desde el PC.
+- `invitations`: se crean y se envían desde el PC. Se replican para que la persona invitada pueda aceptarlas en la web; el PC aplica la aceptación.
 
 ## 5. Permisos en la web (`MIRROR_MODE=replica`)
 

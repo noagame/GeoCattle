@@ -9,6 +9,7 @@ Pruebas de arranque, portabilidad, contratos seriales, adaptadores, ingesta y ha
 - Las pruebas de contrato usan entradas ficticias y servicios de prueba. Para una prueba con PostgreSQL usa una base QA aislada. `test_hardware_api.py` exige `GEOCATTLE_TEST_DATABASE=1`, `TEST_DATABASE_URL`, esquema migrado y fixtures.
 - `test_hardware_api.py` comprueba también la persistencia del heartbeat T3, su vencimiento y el acceso por predio y rol. Sus lecturas ficticias son físicas: ejecútalo con `APP_ENV=development`.
 - `test_private_config.py` comprueba la lectura del archivo privado (BOM, comillas, comentarios), el escape de credenciales en `DATABASE_URL` y el archivo de cada arranque.
+- `test_serve_lan.py` comprueba que el iniciador LAN actualiza la dirección local de las invitaciones y conserva una pública.
 - `test_delivery_queue.py` verifica identidad, migración SQLite, recibos, reintentos, pausa del puente y deduplicación MQTT sin red ni base operativa.
 - `test_register_collar_usb.py` comprueba la identificación y el POST de detección. `test_lora_usb.py` y `test_academic_bridge.py` verifican el recibo de candidato en las colas de captura.
 - `test_lora_usb.py` cubre espera de lote ante 429 y 5xx y vinculación de la cola con su destino. `test_lora_bus.py` comprueba que el lote HTTPS de la T3 conserva la identidad USB, marca el reloj estimado y rechaza una trama directa.

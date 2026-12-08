@@ -212,7 +212,7 @@ function AppScreens({ auth, mirror, toast, setToast }: {
   async function logout() { if (await auth.logout()) setMobileMenu(false); }
   if (checking) return <div className="app-start"><Brand /><Loading label="Conectando con GeoCattle…" /></div>;
   if (resetToken) return <ResetPasswordPage token={resetToken} onBack={() => { auth.clearSession(); navigateTo(''); }} />;
-  if (enrolToken) return <EnrolPage token={enrolToken} onBack={() => navigateTo('')} />;
+  if (enrolToken) return <EnrolPage token={enrolToken} onBack={() => navigateTo('')} onSignIn={async () => { if (!session || await auth.logout()) navigateTo(''); }} />;
   if (!session) return <Login login={auth.login} onLogin={result => { if (!pageName) navigate(result.user.role === 'admin' ? 'admin' : 'overview'); }} initialError={authError} initialNotice={authNotice} />;
   const farmName = session.user.farms?.find(f => f.id === session.user.farm_id)?.name ?? overview.data?.farm.name ?? 'Selecciona un predio';
   const connectionText = !connected ? 'Conexión interrumpida'

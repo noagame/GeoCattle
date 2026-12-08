@@ -287,7 +287,7 @@ def login(body:LoginIn,request:Request,response:Response,db=Depends(get_db, scop
     if user.mfa_enrollment_required or (user.role == 'admin' and admin_login_requires_mfa(request)):
         factor=one(db,"SELECT id FROM mfa_factors WHERE user_id=:u AND kind='totp' AND verified_at IS NOT NULL AND revoked_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1",u=user.id)
         if settings().mirror_mode == 'replica' and (not factor or user.mfa_enrollment_required):
-            raise HTTPException(403, WRITE_DENIED)
+            raise HTTPException(403, 'Tu cuenta necesita un autenticador para entrar a la web. Actívalo iniciando sesión por la red local del predio o desde Mi perfil en el PC del campo')
         return create_challenge(db,user,'login' if factor else 'mfa_setup',setup=not bool(factor),factor_id=factor['id'] if factor else None)
     with login_attempts_lock:
         if login_attempts.get(key) is attempts:

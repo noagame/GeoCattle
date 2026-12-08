@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useId, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { AlertCircle, Check, ChevronRight, Inbox, LoaderCircle, X } from 'lucide-react';
 import type { AnimalStatus } from './types';
 
@@ -104,7 +104,8 @@ export function PeriodFields({ value, onChange, timeZone, defaultLabel, endLabel
 }
 export function Modal({ title, children, onClose, wide = false }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null); const titleId = useId();
-  useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
+  // Cierra antes de que React retire el diálogo, para que el navegador devuelva el foco al control que lo abrió.
+  useLayoutEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
   return <dialog className={`modal ${wide ? 'modal-wide' : ''}`} ref={ref} onCancel={event => { event.preventDefault(); onClose(); }} aria-labelledby={titleId} onClick={event => { if (event.target === event.currentTarget) { const rect = event.currentTarget.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose(); } }}><div className="modal-heading"><h2 id={titleId}>{title}</h2><button className="icon-button" aria-label="Cerrar" onClick={onClose}><X size={20} /></button></div>{children}</dialog>;
 }
 export function Submit({ busy, disabled = false, children = 'Guardar cambios' }: { busy: boolean; disabled?: boolean; children?: ReactNode }) { return <button type="submit" className="button primary" disabled={busy || disabled}>{busy ? <LoaderCircle size={17} className="spin" /> : <Check size={17} />}{busy ? 'Guardando…' : children}</button>; }

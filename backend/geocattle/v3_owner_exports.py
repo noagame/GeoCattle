@@ -113,7 +113,7 @@ def owner_report(kind: ReportKind, response: Response, start: date | None = None
     metadata = [('Predio', farm.name), ('ID del predio', str(farm.id)), ('Desde', start), ('Hasta', end),
                 ('Zona horaria', farm.timezone), ('Entorno', farm.environment), ('Origen', origin),
                 ('Generado', as_of), ('Corte de datos del período (exclusivo)', max(start_at, stop_at))]
-    slug = re.sub(r'[^a-z0-9]+', '-', normalize('NFKD', farm.name).lower()).strip('-')[:60] or str(farm.id)
+    slug = re.sub(r'[^a-z0-9]+', '-', normalize('NFKD', farm.name).encode('ascii', 'ignore').decode().lower()).strip('-')[:60] or str(farm.id)
     filename = f'geocattle-{kind}-{slug}-{start}-{end}'
     run = ReportRun(farm, params, preview, format, filename, zone, metadata, origin, delimiter, context)
     if kind == 'alertas':

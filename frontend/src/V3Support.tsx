@@ -78,6 +78,7 @@ export function SupportPage({ admin, changeEmail, notify, onChange }: {
           <div className="v3-inline-actions">
             {canReview && item.status === 'pending' && <button className="button secondary small" onClick={() => setReview(item)}>Responder solicitud</button>}
             {canMarkRead && item.response && !item.read_at && <button className="button secondary small" disabled={reading === item.id} onClick={() => markRead(item.id)}>Marcar respuesta como leída</button>}
+            {replica && !admin && item.response && !item.read_at && <small>Para marcarla como leída, entra desde el PC del campo o la red local.</small>}
           </div>
         </article>)}
       </div> : <Empty title="Sin solicitudes en esta vista" description="Las solicitudes que coincidan con el filtro aparecerán aquí." />}

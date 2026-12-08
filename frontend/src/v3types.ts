@@ -8,7 +8,7 @@ export type InvitationMailStatus = 'manual' | 'pending' | 'sent' | 'failed' | 'e
 export type Invitation = {
   id: string; email: string; role_code: string; created_at?: string; expires_at?: string;
   status?: string; accepted_at?: string | null; revoked_at?: string | null; invitation_token?: string;
-  invitation_url?: string; invitation_public_url?: string; delivery?: 'manual' | 'queued';
+  farm_names?: string[]; invitation_url?: string; invitation_public_url?: string; delivery?: 'manual' | 'queued';
   email_status?: InvitationMailStatus; acceptance_email_status?: InvitationMailStatus | null;
 };
 export type Change = { id: string; action: string; animal_id?: string | null; device_id?: string | null; status?: string; created_at?: string; requested_at?: string; requester_name?: string; full_name?: string; requested_by?: string; payload: Record<string, unknown>; diio?: string; decision?: string; reason?: string; applied_at?: string | null };

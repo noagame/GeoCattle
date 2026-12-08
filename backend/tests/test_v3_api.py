@@ -677,6 +677,51 @@ def test_invitation_rejects_accounts_that_could_not_accept_it(v3):
                          {'f': v3.farms['owner'].id}).scalar_one() == 1
 
 
+def test_one_invitation_grants_the_selected_farms_only(v3):
+    account = v3.farms['owner'].account_id
+    second, third = (Farm(id=uuid4(), account_id=account, name=name, environment=settings().app_env)
+                     for name in ('QA segundo', 'QA tercero'))
+    v3.db.add_all([second, third])
+    v3.db.commit()
+    home, foreign = v3.farms['owner'], v3.farms['other_owner']
+    owner = v3.client('owner')
+    secret = enable_owner_mfa(v3, owner)
+
+    def invite(email, *farms):
+        return operation_write(v3, owner, secret, 'POST', '/api/v1/v3/invitations',
+                               {'email': email, 'role_code': 'veterinarian', 'farm_ids': [str(f.id) for f in farms]})
+
+    email = f'multi-{uuid4().hex}@qa.test'
+    assert invite(email, home, foreign).status_code == 403
+    assert invite(email).status_code == 422
+    created = invite(email, home, second)
+    assert created.status_code == 201, created.text
+    listed = next(i for i in owner.get('/api/v1/v3/invitations').json()['items'] if i['email'] == email)
+    assert listed['farm_names'] == sorted([home.name, second.name])
+    visitor = v3.client('worker', login=False)
+    token = {'token': created.json()['invitation_token']}
+    assert visitor.post('/api/v1/v3/enrol/preview', json=token).json()['farm_names'] == sorted([home.name, second.name])
+    assert visitor.post('/api/v1/v3/enrol', json={**token, 'password': PASSWORD, 'full_name': 'QA'}).status_code == 201
+
+    def visible():
+        logged = visitor.post('/api/v1/auth/login', json={'username': email, 'password': PASSWORD})
+        return {farm['name']: farm['role'] for farm in logged.json()['user']['farms']}
+
+    assert visible() == {home.name: 'veterinarian', second.name: 'veterinarian'}
+    # La misma persona recibe después otro predio; los que ya tiene se rechazan con su nombre.
+    repeated = invite(email, second, third)
+    assert repeated.status_code == 409 and second.name in repeated.json()['detail']
+    token = {'token': invite(email, third).json()['invitation_token']}
+    assert visitor.post('/api/v1/v3/enrol', json={**token, 'password': PASSWORD}).status_code == 201
+    assert visible().keys() == {home.name, second.name, third.name}
+    # Un predio desactivado antes de aceptar no se concede.
+    other = f'multi-{uuid4().hex}@qa.test'
+    token = {'token': invite(other, home, third).json()['invitation_token']}
+    third.active = False
+    v3.db.commit()
+    assert visitor.post('/api/v1/v3/enrol/preview', json=token).json()['farm_names'] == [home.name]
+
+
 @pytest.mark.parametrize('role', ['worker', 'veterinarian'])
 def test_owner_invitation_previews_and_enrols_each_collaborator_role(v3, role):
     email = f'enrol-{role}-{uuid4().hex}@qa.test'
@@ -685,9 +730,9 @@ def test_owner_invitation_previews_and_enrols_each_collaborator_role(v3, role):
     preview = visitor.post('/api/v1/v3/enrol/preview', json={'token': token})
     assert preview.status_code == 200, preview.text
     data = preview.json()
-    assert set(data) == {'email', 'role_code', 'farm_name', 'expires_at', 'account_exists'}
+    assert set(data) == {'email', 'role_code', 'farm_names', 'expires_at', 'account_exists'}
     assert data['email'] == email and data['role_code'] == role
-    assert data['farm_name'] == v3.farms['owner'].name and data['account_exists'] is False
+    assert data['farm_names'] == [v3.farms['owner'].name] and data['account_exists'] is False
     assert data['expires_at']
     # The role and farm are read-only facts from the invitation, not caller inputs.
     forged = visitor.post('/api/v1/v3/enrol', json={'token': token, 'password': PASSWORD,
@@ -870,7 +915,7 @@ def test_existing_enrolment_uses_current_password_and_preserves_identity(v3):
     visitor = v3.client('worker', login=False)
     preview = visitor.post('/api/v1/v3/enrol/preview', json={'token': token})
     assert preview.status_code == 200 and preview.json()['account_exists'] is True
-    assert preview.json()['role_code'] == 'veterinarian' and preview.json()['farm_name'] == v3.farms['other_owner'].name
+    assert preview.json()['role_code'] == 'veterinarian' and preview.json()['farm_names'] == [v3.farms['other_owner'].name]
     wrong = visitor.post('/api/v1/v3/enrol', json={'token': token, 'password': 'unrelated-new-password', 'full_name': 'Do not rename'})
     assert wrong.status_code == 401, wrong.text
     assert visitor.post('/api/v1/v3/enrol/preview', json={'token': token}).status_code == 200

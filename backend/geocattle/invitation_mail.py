@@ -10,7 +10,7 @@ from email.utils import formatdate
 from cryptography.fernet import InvalidToken
 
 from .settings import settings
-from .v3_security import cipher, execute, one
+from .v3_security import VISIBLE_FARM_ENVIRONMENT, cipher, execute, one
 
 
 log = logging.getLogger(__name__)
@@ -120,19 +120,21 @@ def process_invitation_mail(db):
     cfg = settings()
     if not cfg.invitation_email_enabled:
         return
-    item = one(db, """SELECT m.invitation_id,m.kind,m.recipient,m.encrypted_token,m.attempts,
-          i.role_code,i.email,f.name AS farm_name,u.full_name AS accepted_name
+    item = one(db, f"""SELECT m.invitation_id,m.kind,m.recipient,m.encrypted_token,m.attempts,
+          i.role_code,i.email,u.full_name AS accepted_name,
+          (SELECT string_agg(x.name,', ' ORDER BY x.name) FROM farms x
+            WHERE x.active AND x.id=ANY(i.farm_id||i.extra_farm_ids)) AS farm_names
         FROM invitation_mail m JOIN invitations i ON i.id=m.invitation_id
         JOIN farms f ON f.id=i.farm_id JOIN owner_accounts a ON a.id=f.account_id
         LEFT JOIN users u ON u.id=i.accepted_user_id
         WHERE m.status='pending' AND m.next_attempt_at<=now() AND f.active AND a.active
           AND (m.kind='accepted' OR (i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>now()))
-          AND f.environment=:env ORDER BY m.next_attempt_at,m.invitation_id LIMIT 1
+          AND {VISIBLE_FARM_ENVIRONMENT} ORDER BY m.next_attempt_at,m.invitation_id LIMIT 1
         FOR UPDATE OF i,m SKIP LOCKED""", env=cfg.app_env)
     if not item:
         return
 
-    farm = item['farm_name']
+    farm = item['farm_names']
     status = 'sent'
     try:
         role = ROLE_LABELS[item['role_code']]

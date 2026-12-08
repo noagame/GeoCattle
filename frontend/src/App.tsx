@@ -278,7 +278,7 @@ function AppScreens({ auth, mirror, toast, setToast }: {
         {activePage === 'reports' && <AnimalReportsPage key={`${session.user.farm_id}:${reportAnimal}`} initialAnimal={reportAnimal} canSeeIndicators={owner} />}
         {activePage === 'export' && <OwnerExports key={session.user.farm_id} />}
         {activePage === 'changes' && <ChangesPage key={requestId ?? 'list'} worker={worker} canReview={owner} requestId={requestId} notify={setToast} onChange={activity.reload} />}
-        {activePage === 'team' && <TeamPage key={session.user.farm_id ?? ''} admin={admin} notify={setToast} />}
+        {activePage === 'team' && <TeamPage key={session.user.farm_id ?? ''} user={session.user} admin={admin} notify={setToast} />}
         {activePage === 'gateways' && <GatewaysPage key={session.user.farm_id} notify={setToast} canManage={owner && hardwareWrite} canDetect={owner && hardwareWrite && !!overview.data && overview.data.farm.environment !== 'simulation'} />}
         {activePage === 'hardware' && <HardwarePage farmId={session.user.farm_id ?? ''} />}
         {activePage === 'devices' && <DevicesPage key={session.user.farm_id} canWrite={owner && hardwareWrite} notify={setToast}

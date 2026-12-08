@@ -32,8 +32,8 @@ Las cuentas son nuevas y están identificadas como prueba. El alta local solicit
 1. Iniciar sesión con la cuenta de dueño y seleccionar el predio correcto.
 2. Si aún no tiene segundo factor, abrir **Mi perfil → Activar doble verificación**, confirmar la contraseña y configurar una aplicación autenticadora TOTP. Conservar esa configuración; la aplicación pide un código nuevo al verificar operaciones.
 3. Entrar a **Equipo y permisos** y verificar contraseña y código TOTP para abrir la gestión del equipo.
-4. Pulsar **Invitar usuario**, escribir el correo y elegir **Trabajador** o **Veterinario**.
-5. Confirmar el correo, perfil y predio. Introducir contraseña y un código TOTP nuevo para crear esa invitación exacta. Si acaba de usar un código, esperar al siguiente de la aplicación autenticadora.
+4. Pulsar **Invitar usuario**, escribir el correo, elegir **Trabajador** o **Veterinario** y marcar los predios que podrá ver. Para dar más predios a un colaborador, invitarlo de nuevo marcando solo los que faltan.
+5. Confirmar el correo, perfil y predios. Introducir contraseña y un código TOTP nuevo para crear esa invitación exacta. Si acaba de usar un código, esperar al siguiente de la aplicación autenticadora.
 6. Consultar **Invitaciones** para ver la cola de correo. Copiar el enlace que se muestra al crear la invitación para compartirlo por otro canal si hace falta. El enlace dura 48 horas y se utiliza una sola vez.
 7. Consultar **Colaboradores del predio** para comprobar la incorporación. Desde allí se puede modificar o revocar el acceso manteniendo su historial. Si el correo automático está habilitado, el dueño recibe una confirmación al aceptar el colaborador.
 

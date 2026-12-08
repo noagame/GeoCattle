@@ -1314,3 +1314,4 @@
   .health-calendar-item, .health-calendar-more { display: none; }
   .health-calendar-count { display: block; font-size: 12px; font-weight: 700; color: #245c39; }
 }
+.v3-farm-choices{display:grid;gap:10px}.v3-farm-choices legend{margin-bottom:10px;font-size:12px;font-weight:600}.v3-farm-choices .checkbox-field{font-size:13px;color:inherit}.v3-farm-choices small{font-size:12px}

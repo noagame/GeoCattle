@@ -61,6 +61,7 @@ class OwnerConversion(Strict):
 class InviteIn(Strict):
     email:str=Field(min_length=5,max_length=254,pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
     role_code:Literal['worker','veterinarian']
+    farm_ids:list[UUID]|None=Field(default=None,min_length=1,max_length=1000)
 class EnrolTokenIn(Strict):
     token:str=Field(min_length=20,max_length=200)
 class EnrolIn(EnrolTokenIn):
@@ -346,11 +347,12 @@ def invitations(view:Literal['main','expired']|None=None,user=Depends(team_manag
             WHEN i.revoked_at IS NOT NULL THEN 'revoked'
             WHEN i.expires_at <= now() THEN 'expired'
             ELSE 'pending'
-          END AS status
+          END AS status,
+          ARRAY(SELECT f.name FROM farms f WHERE f.id=ANY(i.farm_id||i.extra_farm_ids) ORDER BY f.name) AS farm_names
         FROM invitations i
         LEFT JOIN invitation_mail sent ON sent.invitation_id=i.id AND sent.kind='invitation'
         LEFT JOIN invitation_mail confirmation ON confirmation.invitation_id=i.id AND confirmation.kind='accepted'
-        WHERE i.farm_id=:farm_id
+        WHERE :farm_id=ANY(i.farm_id||i.extra_farm_ids)
       )
       SELECT * FROM farm_invitations
       WHERE CAST(:view AS text) IS NULL
@@ -363,9 +365,16 @@ def invite(body:InviteIn,request:Request,user=Depends(owner),db=Depends(get_db,s
     require_operation(request,db,user,body.model_dump(mode='json',exclude_unset=True));farm_id=farm_scope(user);token=secrets.token_urlsafe(40);ident=uuid4()
     email = body.email.lower().strip()
     target = invited_account(db, email)
-    if target and any(farm['id'] == farm_id for farm in farms_for(db, target)):
-        raise HTTPException(409, 'Esta persona ya tiene acceso al predio. Modifica su perfil en Colaboradores.')
-    execute(db,"INSERT INTO invitations(id,farm_id,email,role_code,token_hash,invited_by,expires_at) VALUES(:i,:f,:e,:r,:t,:u,now()+interval '48 hours')",i=ident,f=farm_id,e=email,r=body.role_code,t=invitation_hash(token),u=user.id)
+    owned = {farm['id']: farm['name'] for farm in user.farms if farm['role'] == 'owner'}
+    farm_ids = list(dict.fromkeys(body.farm_ids or [farm_id]))
+    if not owned.keys() >= set(farm_ids):
+        raise HTTPException(403, 'Selecciona solo predios activos de tu cuenta')
+    current = {farm['id'] for farm in farms_for(db, target)} if target else set()
+    if repeated := [owned[i] for i in farm_ids if i in current]:
+        raise HTTPException(409, f"Esta persona ya tiene acceso a {', '.join(repeated)}. Invítala solo a los demás predios o modifica su perfil en Colaboradores.")
+    if farm_id not in farm_ids:
+        farm_id = farm_ids[0]
+    execute(db,"INSERT INTO invitations(id,farm_id,email,role_code,token_hash,invited_by,expires_at,extra_farm_ids) VALUES(:i,:f,:e,:r,:t,:u,now()+interval '48 hours',CAST(:x AS uuid[]))",i=ident,f=farm_id,x=[i for i in farm_ids if i!=farm_id],e=email,r=body.role_code,t=invitation_hash(token),u=user.id)
     result = {'id': ident, 'email': email, 'role_code': body.role_code, 'invitation_token': token,
               'delivery': 'manual', 'message': 'Copia el enlace para compartir la invitación.'}
     cfg = settings()
@@ -374,7 +383,7 @@ def invite(body:InviteIn,request:Request,user=Depends(owner),db=Depends(get_db,s
     if cfg.invitation_email_enabled:
         queue_invitation(db, ident, email, token)
         result.update(delivery='queued', invitation_url=invitation_url(token,cfg), message='Correo en cola de envío.')
-    audit(db,user,'invite','invitation',ident,after={'email':email,'role':body.role_code,'delivery':result['delivery']})
+    audit(db,user,'invite','invitation',ident,after={'email':email,'role':body.role_code,'delivery':result['delivery'],'farms':[owned[i] for i in farm_ids]})
     return result
 def invited_account(db,email):
     target=db.scalar(select(User).where(User.username==email))
@@ -383,15 +392,18 @@ def invited_account(db,email):
     return target
 def enrol_context(db,token,lock=False):
     # Preview and acceptance share the same checks; only acceptance locks/consumes.
-    item=one(db,"""SELECT i.*,f.name AS farm_name,f.active AS farm_active,
-        f.environment AS farm_environment,a.active AS account_active
+    item=one(db,"""SELECT i.*,f.account_id,a.active AS account_active
         FROM invitations i JOIN farms f ON f.id=i.farm_id
         JOIN owner_accounts a ON a.id=f.account_id WHERE i.token_hash IN (:t,:previous)"""+
         (' FOR UPDATE OF i' if lock else ''),t=invitation_hash(token),
         previous=token_hash(token))  # enlaces emitidos antes de la migración 017
     if not item or item['accepted_at'] or item['revoked_at'] or item['expires_at']<=utcnow():
         raise HTTPException(401,'Invitación inválida o vencida')
-    if not item['farm_active'] or not item['account_active'] or item['farm_environment']!=settings_env():
+    # Solo los predios que siguen activos en la cuenta que invitó.
+    item['farms']=rows(db,f"""SELECT f.id,f.name,f.environment FROM farms f WHERE f.id=ANY(CAST(:ids AS uuid[]))
+        AND f.active AND f.account_id=:a AND {VISIBLE_FARM_ENVIRONMENT} ORDER BY f.name,f.id""",
+        ids=[item['farm_id'],*item['extra_farm_ids']],a=item['account_id'],env=settings_env())
+    if not item['account_active'] or not item['farms']:
         raise HTTPException(403,'La cuenta o el predio no están disponibles')
     if settings().mirror_mode == 'replica':
         # El envío usa el UUID de la invitación: una sola aceptación web por enlace.
@@ -407,30 +419,34 @@ def enrol_context(db,token,lock=False):
 @mirror_write('local')
 def preview_enrol(body:EnrolTokenIn,db=Depends(get_db,scope='function')):
     item,target=enrol_context(db,body.token)
-    return {'email':item['email'],'role_code':item['role_code'],'farm_name':item['farm_name'],
+    return {'email':item['email'],'role_code':item['role_code'],'farm_names':[farm['name'] for farm in item['farms']],
         'expires_at':item['expires_at'],'account_exists':target is not None}
 
 @router.post('/enrol',status_code=201)
 @mirror_write('enrolment', sealed=('token', 'password'))
 def enrol(body:EnrolIn,request:Request,db=Depends(get_db,scope='function')):
     replica = settings().mirror_mode == 'replica'
-    item,target=enrol_context(db,body.token,lock=not replica)
+    item,target=enrol_context(db,body.token,lock=not replica);farms=item['farms']
     if target:
         if not verify_password(target.password_hash,body.password):
             raise HTTPException(401,'Usa la contraseña actual de tu cuenta para aceptar esta invitación')
-        existing=one(db,'SELECT id FROM farm_memberships WHERE farm_id=:f AND user_id=:u AND valid_to IS NULL',f=item['farm_id'],u=target.id)
-        if existing:raise HTTPException(409,'Ya existe una membresía en este predio')
+        existing={m['farm_id'] for m in rows(db,'SELECT farm_id FROM farm_memberships WHERE user_id=:u AND valid_to IS NULL',u=target.id)}
+        farms=[farm for farm in farms if farm['id'] not in existing]
+        if not farms:raise HTTPException(409,'Ya existe una membresía en este predio')
     else:
         if len(body.password)<12:raise HTTPException(422,'La contraseña nueva requiere al menos 12 caracteres')
         if not body.full_name or not body.full_name.strip():raise HTTPException(422,'Indica tu nombre completo para crear la cuenta')
     if replica:
         return queue_write(request, db, SimpleNamespace(id=None, farm_id=item['farm_id'], role=None), body, ident=item['id'])
     if not target:
-        target=User(id=uuid4(),username=item['email'],email=item['email'],full_name=body.full_name.strip(),password_hash=hash_password(body.password),role=item['role_code'],farm_id=item['farm_id'],active=True)
+        # El predio de inicio debe ser del entorno: el de demostración no permite iniciar sesión por sí solo.
+        home=next((farm['id'] for farm in farms if farm['environment']==settings_env()),None)
+        target=User(id=uuid4(),username=item['email'],email=item['email'],full_name=body.full_name.strip(),password_hash=hash_password(body.password),role=item['role_code'],farm_id=home,active=True)
         db.add(target);db.flush()
-    execute(db,'INSERT INTO farm_memberships(id,farm_id,user_id,role_code,granted_by,valid_from) VALUES(:i,:f,:u,:r,:g,now())',i=uuid4(),f=item['farm_id'],u=target.id,r=item['role_code'],g=item['invited_by'])
+    for farm in farms:
+        execute(db,'INSERT INTO farm_memberships(id,farm_id,user_id,role_code,granted_by,valid_from) VALUES(:i,:f,:u,:r,:g,now())',i=uuid4(),f=farm['id'],u=target.id,r=item['role_code'],g=item['invited_by'])
+        audit(db,SimpleNamespace(id=target.id,farm_id=farm['id']),'accept_invitation','membership',target.id)
     execute(db,'UPDATE invitations SET accepted_at=now(),accepted_user_id=:u WHERE id=:i',u=target.id,i=item['id'])
-    audit(db,SimpleNamespace(id=target.id,farm_id=item['farm_id']),'accept_invitation','membership',target.id)
     notify(db,item['farm_id'],item['invited_by'],f'{target.full_name} aceptó la invitación')
     if settings().invitation_email_enabled:
         queue_acceptance(db,item)

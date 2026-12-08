@@ -168,7 +168,7 @@ Las pruebas de referencia están en `qa/test_lora_json.py`, `qa/test_lora_usb.py
 
 ## Registro de colaboradores mediante el dueño
 
-- `POST /v3/invitations`: solo el dueño en su predio, con autorización MFA para esa operación. Admite correo y rol `worker` o `veterinarian`. Soporte administra colaboradores existentes pero no emite altas nuevas.
+- `POST /v3/invitations`: solo el dueño en su predio, con autorización MFA para esa operación. Admite correo y rol `worker` o `veterinarian`. Responde `403` si el correo es de una cuenta suspendida o de administración de plataforma y `409` si la persona ya tiene acceso al predio; no envía el correo. Soporte administra colaboradores existentes pero no emite altas nuevas.
 - `POST /v3/enrol/preview` `{token}`: valida vigencia, no consumo/revocación y cuenta/predio activos del entorno. Devuelve `{email,role_code,farm_name,expires_at,account_exists}`. El token se envía en el cuerpo. No crea cuenta ni membresía.
 - `POST /v3/enrol` `{token,password,full_name?}`: consume la invitación. Cuenta nueva: nombre y contraseña de al menos doce caracteres. Cuenta existente: contraseña actual, sin cambiar nombre/hash. El rol y el predio proceden exclusivamente de la invitación. En `replica` valida lo mismo y responde `202`. [Escrituras en réplica](#escrituras-en-replica)
 

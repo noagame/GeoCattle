@@ -664,6 +664,19 @@ def issue_enrol_invitation(v3, role, email, owner_key='owner'):
     return response.json()['invitation_token']
 
 
+def test_invitation_rejects_accounts_that_could_not_accept_it(v3):
+    v3.users['viewer'].active = False
+    v3.db.commit()
+    owner = v3.client('owner')
+    secret = enable_owner_mfa(v3, owner)
+    for key, expected in (('admin', 403), ('viewer', 403), ('worker', 409), ('owner', 409), ('other_owner', 201)):
+        response = operation_write(v3, owner, secret, 'POST', '/api/v1/v3/invitations',
+                                   {'email': v3.users[key].username.upper(), 'role_code': 'veterinarian'})
+        assert response.status_code == expected, (key, response.text)
+    assert v3.db.execute(text('SELECT count(*) FROM invitations WHERE farm_id=:f'),
+                         {'f': v3.farms['owner'].id}).scalar_one() == 1
+
+
 @pytest.mark.parametrize('role', ['worker', 'veterinarian'])
 def test_owner_invitation_previews_and_enrols_each_collaborator_role(v3, role):
     email = f'enrol-{role}-{uuid4().hex}@qa.test'

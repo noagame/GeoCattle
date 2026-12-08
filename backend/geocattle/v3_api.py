@@ -30,7 +30,7 @@ from .farm_period import instant_range as query_period
 from .farm_access import can,ensure,farm_scope,is_platform_admin,owner,platform_admin,team_manager
 from .settings import settings
 from .audit_log import audit,global_audit
-from .v3_security import VISIBLE_FARM_ENVIRONMENT,rows,one,execute
+from .v3_security import VISIBLE_FARM_ENVIRONMENT,farms_for,rows,one,execute
 from .v3_operation_auth import require_operation
 router=APIRouter(prefix='/api/v1/v3',tags=['Role workspaces V3'])
 class Strict(BaseModel):model_config=ConfigDict(extra='forbid')
@@ -362,6 +362,9 @@ def invite(body:InviteIn,request:Request,user=Depends(owner),db=Depends(get_db,s
     ensure(user,'team.invite')
     require_operation(request,db,user,body.model_dump(mode='json',exclude_unset=True));farm_id=farm_scope(user);token=secrets.token_urlsafe(40);ident=uuid4()
     email = body.email.lower().strip()
+    target = invited_account(db, email)
+    if target and any(farm['id'] == farm_id for farm in farms_for(db, target)):
+        raise HTTPException(409, 'Esta persona ya tiene acceso al predio. Modifica su perfil en Colaboradores.')
     execute(db,"INSERT INTO invitations(id,farm_id,email,role_code,token_hash,invited_by,expires_at) VALUES(:i,:f,:e,:r,:t,:u,now()+interval '48 hours')",i=ident,f=farm_id,e=email,r=body.role_code,t=invitation_hash(token),u=user.id)
     result = {'id': ident, 'email': email, 'role_code': body.role_code, 'invitation_token': token,
               'delivery': 'manual', 'message': 'Copia el enlace para compartir la invitación.'}
@@ -373,6 +376,11 @@ def invite(body:InviteIn,request:Request,user=Depends(owner),db=Depends(get_db,s
         result.update(delivery='queued', invitation_url=invitation_url(token,cfg), message='Correo en cola de envío.')
     audit(db,user,'invite','invitation',ident,after={'email':email,'role':body.role_code,'delivery':result['delivery']})
     return result
+def invited_account(db,email):
+    target=db.scalar(select(User).where(User.username==email))
+    if target and (not target.active or target.role=='admin'):
+        raise HTTPException(403,'Este correo pertenece a una cuenta de administración o suspendida y no puede ser colaborador. Usa otro correo para la invitación.')
+    return target
 def enrol_context(db,token,lock=False):
     # Preview and acceptance share the same checks; only acceptance locks/consumes.
     item=one(db,"""SELECT i.*,f.name AS farm_name,f.active AS farm_active,
@@ -393,10 +401,7 @@ def enrol_context(db,token,lock=False):
             raise HTTPException(409, 'El PC del campo no pudo activar esta invitación. Pide una nueva al dueño.'
                 if sent['status'] in ('rejected', 'failed') else
                 'Tu aceptación ya se envió. Podrás iniciar sesión cuando el PC del campo la confirme.')
-    target=db.scalar(select(User).where(User.username==item['email']))
-    if target and (not target.active or target.role=='admin'):
-        raise HTTPException(403,'La cuenta invitada no está disponible para incorporarse como colaborador')
-    return item,target
+    return item,invited_account(db,item['email'])
 
 @router.post('/enrol/preview')
 @mirror_write('local')

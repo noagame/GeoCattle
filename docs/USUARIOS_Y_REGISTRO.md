@@ -18,6 +18,9 @@ Las cuentas son nuevas y están identificadas como prueba. El alta local solicit
 
 - El administrador de plataforma da de alta las cuentas de dueños/clientes. Su propio alta inicial es una operación explícita de administración local; no hay registro público de administradores.
 - Las cuentas no se borran: se suspenden (sin acceso y con sus sesiones cerradas) para conservar la autoría del historial.
+- Para retirar a un trabajador o veterinario de un predio, el dueño desmarca **Membresía activa** en **Equipo y permisos**. Pierde el acceso de inmediato y sus registros conservan su nombre. Conviene resolver antes sus solicitudes pendientes, porque después solo se pueden rechazar. Puede volver con una invitación nueva y la misma cuenta.
+- Una misma cuenta puede tener un rol distinto en cada predio. El rol lo define la membresía del predio activo. Cambiar el rol o retirar a la persona en un predio no altera los demás. Al cambiar el rol en el mismo predio se abre una membresía nueva, por lo que las solicitudes pendientes de la anterior solo se pueden rechazar.
+- Para dar de baja a un dueño, el administrador suspende su cuenta en **Dueños y cuentas cliente**. Sus predios quedan cerrados también para los colaboradores, sin borrar datos ni membresías, y vuelven al reactivarla. La aplicación no transfiere un predio a otro dueño.
 - El administrador puede convertir en dueño a un trabajador, veterinario u observador activo (`POST /api/v1/v3/admin/users/{id}/owner`, con `max_farms`). Es la misma identidad: conserva contraseña, historial y membresías vigentes en otros predios, y se cierran sus sesiones.
 - Elevar una cuenta existente a administrador de plataforma solo se hace en el PC con `scripts/mirror.py pc-admin --email CORREO --promote`. Exige confirmación y una cuenta activa sin predios propios ni membresías vigentes; conserva la contraseña y desactiva su cuenta de dueño.
 - **El dueño invita a trabajadores y veterinarios** al predio seleccionado. El destinatario activa su identidad y contraseña mediante la invitación. No puede elegir un rol o predio diferente durante la aceptación.
@@ -41,7 +44,7 @@ Las cuentas son nuevas y están identificadas como prueba. El alta local solicit
 3. Si es una cuenta nueva, escribir nombre y definir una contraseña de al menos doce caracteres. Si el correo ya tiene cuenta, utilizar su contraseña actual; aceptar otro predio no cambia la contraseña ni el nombre existentes.
 4. Aceptar e iniciar sesión con el correo exacto de la invitación y su contraseña. Los datos visibles corresponden a los predios con membresía vigente.
 
-Un enlace usado, revocado o vencido no activa acceso. Si vence, el dueño genera otro. El enlace local `localhost` sirve para pruebas en este PC; en un despliegue para otros equipos debe emplearse la dirección real de la aplicación.
+Un enlace usado, revocado o vencido no activa acceso. Si vence, el dueño genera otro. El correo puede traer un enlace por Internet y otro para la red local del predio. Ambos corresponden a la misma invitación. Por Internet, la cuenta se activa cuando el PC del campo recibe la aceptación, alrededor de un minuto si está conectado. Si el PC está apagado, debe volver a conectarse antes de que venza la invitación. El enlace local `localhost` sirve para pruebas en este PC; en un despliegue para otros equipos debe emplearse la dirección real de la aplicación.
 
 ## Correo automático de invitación
 

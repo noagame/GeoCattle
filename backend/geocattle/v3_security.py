@@ -66,7 +66,9 @@ def actor_for(db, user, session):
     if selected not in available:
         selected = None if user.role=='admin' else str(user.farm_id) if user.farm_id and str(user.farm_id) in available else next(iter(available),None)
         session.active_farm_id = available[selected]['id'] if selected else None
-    active_role = 'viewer' if user.role=='viewer' else 'admin' if user.role=='admin' else available[selected]['role'] if selected else role(user.role)
+    active_role = 'admin' if user.role=='admin' else available[selected]['role'] if selected else role(user.role)
+    if user.role=='viewer' and active_role=='owner':
+        active_role = 'viewer'  # un titular rebajado a observador no actúa como dueño
     return SimpleNamespace(id=user.id,username=user.username,email=user.email or user.username,
         full_name=user.full_name or user.username,phone=user.phone,role=active_role,base_role=role(user.role),
         farm_id=available[selected]['id'] if selected else None,active=user.active,farms=farms,

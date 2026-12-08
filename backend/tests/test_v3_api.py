@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from geocattle.db import get_db
@@ -899,6 +900,139 @@ def test_admin_support_can_manage_members_but_cannot_invite_new_collaborators(v3
     assert operation.status_code == 200, operation.text
     updated = admin.patch(member_path, json=body, headers={'X-Operation-Token': operation.json()['operation_token']})
     assert updated.status_code == 200 and updated.json()['active'] is False, updated.text
+
+
+def report_health(v3, client, description):
+    v3.db.expire_all()
+    response = client.post('/api/v1/v3/changes', json=body(v3, 'health_record', {
+        'event_type': 'vaccination', 'description': description, 'treatments': [VACCINE_TREATMENT]}))
+    assert response.status_code == 201, response.text
+    return response.json()['id']
+
+
+def assert_user_cannot_be_deleted(v3, user_id):
+    with pytest.raises(IntegrityError), v3.db.begin_nested():
+        v3.db.execute(text('DELETE FROM users WHERE id=:u'), {'u': user_id})
+
+
+def test_removing_a_worker_preserves_authored_records_and_allows_return(v3):
+    worker, owner = v3.client('worker'), v3.client('owner')
+    record = f"/api/v1/v3/animals/{v3.animals['owner'].id}/record"
+    applied = report_health(v3, worker, 'Registro aprobado antes de la baja')
+    assert owner.post(f'/api/v1/v3/changes/{applied}/decision', json={'decision': 'approved'}).status_code == 200
+    pending = report_health(v3, worker, 'Registro pendiente al momento de la baja')
+    before = owner.get(record).json()
+    assert before['health_events'][0]['author_name'] == 'QA worker'
+
+    secret = enable_owner_mfa(v3, owner)
+    member = v3.members['worker'].id
+    removed = operation_write(v3, owner, secret, 'PATCH', f'/api/v1/v3/memberships/{member}', {'active': False})
+    assert removed.status_code == 200, removed.text
+    # Pierde el acceso al predio, incluso con la sesión abierta.
+    assert worker.get('/api/v1/auth/me').json()['user']['farms'] == []
+    assert worker.get(record).status_code in (403, 409)
+    # Sus registros, su autoría y la solicitud pendiente siguen visibles para el dueño.
+    assert owner.get(record).json()['health_events'] == before['health_events']
+    requests = {item['id']: item for item in owner.get('/api/v1/v3/changes').json()['items']}
+    assert {requests[i]['requester_name'] for i in (applied, pending)} == {'QA worker'}
+    assert (requests[applied]['status'], requests[pending]['status']) == ('applied', 'pending')
+    closed = next(m for m in owner.get('/api/v1/v3/memberships').json()['items'] if m['id'] == str(member))
+    assert closed['active'] is False and closed['full_name'] == 'QA worker'
+    assert owner.post(f'/api/v1/v3/changes/{pending}/decision', json={'decision': 'approved'}).status_code == 409
+    assert owner.post(f'/api/v1/v3/changes/{pending}/decision',
+                      json={'decision': 'rejected', 'reason': 'Baja del trabajador'}).status_code == 200
+    assert_user_cannot_be_deleted(v3, v3.users['worker'].id)
+
+    # Vuelve con la misma identidad y una membresía nueva; la anterior conserva su período.
+    invite = operation_write(v3, owner, secret, 'POST', '/api/v1/v3/invitations',
+                             {'email': v3.users['worker'].username, 'role_code': 'worker'})
+    assert worker.post('/api/v1/v3/enrol', json={'token': invite.json()['invitation_token'],
+                                                 'password': PASSWORD}).status_code == 201
+    assert worker.get(record).status_code == 200
+    periods = v3.db.execute(text('SELECT valid_to IS NULL FROM farm_memberships WHERE user_id=:u'),
+                            {'u': v3.users['worker'].id}).scalars().all()
+    assert sorted(periods) == [False, True]
+
+
+@pytest.mark.parametrize('profile', ['worker', 'viewer'])
+def test_same_person_has_an_independent_role_in_each_farm(v3, profile):
+    person, owner = v3.client(profile), v3.client('owner')
+    home, other = (str(v3.farms[key].id) for key in ('owner', 'other_owner'))
+    home_record = f"/api/v1/v3/animals/{v3.animals['owner'].id}/record"
+    if profile == 'worker':
+        request = report_health(v3, person, 'Registro en el primer predio')
+        assert owner.post(f'/api/v1/v3/changes/{request}/decision', json={'decision': 'approved'}).status_code == 200
+    before = owner.get(home_record).json()['health_events']
+
+    token = issue_enrol_invitation(v3, 'veterinarian', v3.users[profile].username, owner_key='other_owner')
+    assert person.post('/api/v1/v3/enrol', json={'token': token, 'password': PASSWORD}).status_code == 201
+
+    def role_in(farm):
+        response = person.post('/api/v1/auth/context', json={'farm_id': farm})
+        assert response.status_code == 200, response.text
+        return response.json()['user']['role']
+
+    assert role_in(home) == profile
+    assert role_in(other) == 'veterinarian'
+    # En el segundo predio aplica directo como veterinario y no ve el primero.
+    animal = v3.animals['other_owner']
+    created = person.post('/api/v1/v3/changes', json={**body(v3, 'health_record', {'event_type': 'vaccination',
+        'description': 'Registro en el segundo predio', 'treatments': [VACCINE_TREATMENT]}, animal.version),
+        'animal_id': str(animal.id)})
+    assert created.status_code == 201 and created.json()['status'] == 'applied', created.text
+    assert person.get(home_record).status_code == 403
+
+    # Cambiar el rol y luego retirar a la persona del primer predio no altera registros ni el segundo predio.
+    secret = enable_owner_mfa(v3, owner)
+    new_role = {'role_code': 'veterinarian', 'active': True}
+    path = '/api/v1/v3/memberships/'
+    if profile == 'worker':
+        assert operation_write(v3, owner, secret, 'PATCH', path + str(v3.members[profile].id), new_role).status_code == 200
+        assert role_in(home) == 'veterinarian'
+        assert owner.get(home_record).json()['health_events'] == before
+    current = next(m['id'] for m in owner.get('/api/v1/v3/memberships').json()['items']
+                   if m['user_id'] == str(v3.users[profile].id) and m['valid_to'] is None)
+    # La prueba corre en una sola transacción y now() no avanza: adelanta el cambio de rol una hora.
+    for column in ('valid_to', 'valid_from'):
+        v3.db.execute(text(f"UPDATE farm_memberships SET {column}={column}-interval '1 hour' "
+                           f"WHERE user_id=:u AND farm_id=:f AND {column}=now()"), {'u': v3.users[profile].id, 'f': home})
+    removed = operation_write(v3, owner, secret, 'PATCH', path + current, {'active': False})
+    assert removed.status_code == 200, removed.text
+    assert person.post('/api/v1/auth/context', json={'farm_id': home}).status_code == 403
+    assert role_in(other) == 'veterinarian'
+    assert owner.get(home_record).json()['health_events'] == before
+
+
+def test_suspending_an_owner_preserves_farm_records_and_is_reversible(v3, monkeypatch):
+    monkeypatch.setattr(settings(), 'admin_login_mfa', False)
+    admin, owner, worker = v3.client('admin'), v3.client('owner'), v3.client('worker')
+    admin.headers['X-CSRF-Token'] = admin.get('/api/v1/auth/me').json()['csrf_token']
+    farm, account = v3.farms['owner'].id, v3.farms['owner'].account_id
+    record = f"/api/v1/v3/animals/{v3.animals['owner'].id}/record"
+    ident = report_health(v3, owner, 'Registro del dueño')
+    before = owner.get(record).json()['health_events']
+    assert before[0]['author_name'] == 'QA owner'
+
+    assert admin.patch(f'/api/v1/v3/admin/owners/{account}', json={'active': False}).status_code == 200
+    v3.db.expire_all()  # la sesión compartida de la prueba conserva los objetos previos al UPDATE
+    assert owner.get('/api/v1/auth/me').status_code == 401
+    assert owner.post('/api/v1/auth/login', json={'username': v3.users['owner'].username,
+                                                  'password': PASSWORD}).status_code == 401
+    # La cuenta cliente suspendida también cierra el predio a sus colaboradores, sin tocar sus membresías.
+    assert worker.get('/api/v1/auth/me').json()['user']['farms'] == []
+    assert v3.db.execute(text('SELECT valid_to FROM farm_memberships WHERE id=:i'),
+                         {'i': v3.members['worker'].id}).scalar_one() is None
+    # El administrador sigue consultando el predio con la autoría original.
+    assert admin.post('/api/v1/auth/context', json={'farm_id': str(farm)}).status_code == 200
+    assert admin.get(record).json()['health_events'] == before
+    assert admin.get(f'/api/v1/v3/changes/{ident}').json()['requester_name'] == 'QA owner'
+    assert_user_cannot_be_deleted(v3, v3.users['owner'].id)
+
+    assert admin.patch(f'/api/v1/v3/admin/owners/{account}', json={'active': True}).status_code == 200
+    v3.db.expire_all()
+    restored = v3.client('owner')
+    assert restored.get(record).json()['health_events'] == before
+    assert [f['id'] for f in worker.get('/api/v1/auth/me').json()['user']['farms']] == [str(farm)]
 
 
 @pytest.mark.parametrize('profile', ['worker', 'vet'])

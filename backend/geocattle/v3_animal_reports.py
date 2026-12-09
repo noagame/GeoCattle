@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 
+from .change_requests import REMOVED_STATUSES
 from .db import get_db
 from .farm_period import farm_days
 from .models import Farm, utcnow
@@ -30,7 +31,7 @@ EVENT_TYPES = {'examination': 'Examen', 'vaccination': 'Vacunación', 'antibioti
                'observation': 'Observación'}
 VALUE_LABELS = {
     'inventario': {'Estado vital': {'active': 'Activo', 'missing': 'Extraviado', 'dead': 'Muerto', 'slaughtered': 'Faenado',
-                                    'retired': 'Retirado'},
+                                    'retired': 'Retirado', 'sold': 'Vendido', 'stolen': 'Robado'},
                    'Orientación': {'meat': 'Carne', 'milk': 'Leche'},
                    'Sexo': {'female': 'Hembra', 'male': 'Macho', 'unknown': 'Sin registrar'}},
     'sanidad': {'Tipo': EVENT_TYPES, 'Operación': {'record': 'Registro', 'correct': 'Corrección', 'void': 'Anulación'}},
@@ -92,6 +93,7 @@ REPORTS: dict[ReportKind, Report] = {
         ('DIIO', 'Bovino', 'Atención ID', 'Fecha planificada', 'Tipo', 'Estado', 'Descripción', 'Responsable', 'Evento de respaldo ID'),
         """SELECT a.diio,a.name,s.id,s.due_at,s.kind,
              CASE WHEN s.operation='complete' THEN 'Completada' WHEN s.operation='cancel' THEN 'Cancelada'
+                  WHEN a.status=ANY(:removed) THEN 'Sin efecto: bovino eliminado'
                   WHEN s.due_at<:as_of THEN 'Vencida' ELSE 'Pendiente' END AS state,
              s.description,u.full_name,s.completed_event_id
            FROM health_schedules s
@@ -100,7 +102,8 @@ REPORTS: dict[ReportKind, Report] = {
            JOIN users u ON u.id=s.created_by
            WHERE NOT EXISTS (SELECT 1 FROM health_schedules n WHERE n.target_schedule_id=s.id)
              AND s.due_at>=:start_at
-             AND (s.due_at<:end_at OR s.operation NOT IN ('complete','cancel'))""",
+             AND (s.due_at<:end_at OR s.operation NOT IN ('complete','cancel'))
+             AND (CAST(:animal AS uuid) IS NOT NULL OR s.operation IN ('complete','cancel') OR a.status<>ALL(:removed))""",
         # La agenda mira hacia adelante: incluye las atenciones pendientes posteriores al período, primero la más próxima.
         "due_at>=:as_of DESC, CASE WHEN due_at>=:as_of THEN due_at END, due_at DESC, id"),
     'mediciones': Report(
@@ -178,7 +181,7 @@ def animal_report(kind: ReportKind, animal_id: UUID | None = None, start: date |
         ), report AS ({report.select})
         SELECT {projection} FROM report ORDER BY {report.order} LIMIT :limit
     """)
-    params = {'farm': farm.id, 'animal': animal_id, 'start_at': start_at, 'end_at': end_at,
+    params = {'farm': farm.id, 'removed': list(REMOVED_STATUSES), 'animal': animal_id, 'start_at': start_at, 'end_at': end_at,
            'zone': farm.timezone, 'as_of': as_of, 'limit': PREVIEW_ROWS if preview else EXPORT_LIMIT + 1,
            'start_day': start, 'end_day': end, 'grain': grain, 'step': GRAINS[grain], 'alert_type': alert_type,
            'alert_label': ALERT_LABELS[alert_type],

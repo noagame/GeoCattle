@@ -227,3 +227,50 @@ def test_delete_approved_collar_preserves_candidate_receipt_and_audit(v3, monkey
     assert audit.actor_id == v3.users['owner'].id and audit.before['hardware_id'] == hardware_id
     reversal = v3.db.scalar(select(Audit).where(Audit.object_id == receipt['id'], Audit.action == 'dismiss'))
     assert reversal.after['reason'] == 'inventory_deleted'
+
+
+def test_removed_animal_leaves_active_registry_and_keeps_history(legacy_v3):
+    db, client, farm, _ = legacy_v3
+    animal, device = register_animal(client), register_device(client)
+    assignment_id = assign_collar(client, animal, device)
+    reading = receive_packet(db, device, 1)
+    db.commit()
+    active_event = db.scalar(select(Event).where(Event.device_id == device, Event.condition == 'active'))
+    assert active_event
+
+    def change(status):
+        version = client.get(f'/api/v1/animals/{animal}').json()['version']
+        return client.post('/api/v1/v3/changes', json={
+            'action': 'animal_status', 'animal_id': str(animal), 'expected_version': version,
+            'payload': {'status': status}, 'idempotency_key': str(uuid4())})
+
+    def registry(name=''):
+        result = client.get('/api/v1/animals' + (f'?registry={name}' if name else ''))
+        assert result.status_code == 200, result.text
+        return {item['id']: item for item in result.json()['items']}
+
+    for status in ('sold', 'dead', 'stolen'):
+        result = change(status)
+        assert result.status_code == 201 and result.json()['status'] == 'applied', result.text
+        db.expire_all()
+        assert str(animal) not in registry()
+        removed = registry('removed')[str(animal)]
+        assert removed['vital_status'] == status and removed['removed_at'] and removed['device_id'] is None
+        assert str(animal) in registry('all')
+    assert str(animal) not in {item['id'] for item in client.get('/api/v1/dashboard').json()['animals']}
+    assert db.get(Assignment, assignment_id).valid_to and active_event.condition == 'resolved'
+    assert db.get(Telemetry, reading.id).animal_id == animal
+    assert client.get(f'/api/v1/animals/{animal}/history').json()['total'] == 1
+    assert client.patch(f'/api/v1/animals/{animal}', json={'enabled': True}).status_code == 409
+
+    diio = client.get(f'/api/v1/animals/{animal}').json()['diio']
+    repeated = {'diio': diio, 'name': 'Repetido QA', 'orientation': 'milk'}
+    conflict = client.post('/api/v1/animals', json=repeated)
+    assert conflict.status_code == 409 and 'Eliminados' in conflict.json()['detail']
+
+    assert change('active').status_code == 201
+    db.expire_all()
+    restored = registry()[str(animal)]
+    assert restored['enabled'] and restored['removed_at'] is None and str(animal) not in registry('removed')
+    conflict = client.post('/api/v1/animals', json=repeated)
+    assert conflict.status_code == 409 and 'Ya hay un animal' in conflict.json()['detail']

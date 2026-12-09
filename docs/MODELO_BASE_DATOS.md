@@ -143,7 +143,7 @@ Restricciones:
 Restricciones:
 
 - `CHECK ((version > 0))`.
-- `CHECK ((status = ANY (ARRAY['active'::text, 'missing'::text, 'dead'::text, 'slaughtered'::text, 'retired'::text])))`.
+- `CHECK ((status = ANY (ARRAY['active'::text, 'missing'::text, 'dead'::text, 'slaughtered'::text, 'retired'::text, 'sold'::text, 'stolen'::text])))`.
 - `CHECK ((production_type = ANY (ARRAY['milk'::text, 'meat'::text, 'dual'::text, 'other'::text])))`.
 - `CHECK ((sex = ANY (ARRAY['female'::text, 'male'::text, 'unknown'::text])))`.
 - `CHECK ((species = 'bovine'::text))`.

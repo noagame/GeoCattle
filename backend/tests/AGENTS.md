@@ -32,7 +32,7 @@ Pytest cubre reglas, configuración, autenticación y API. `test_rules.py` es la
 
 ## Verificación
 
-`test_collar_lifecycle.py` comprueba desvinculación y bordes temporales, autorización, la cantidad de consultas SQL del inventario, retiro/reactivación y eliminación sin historial, incluida la deduplicación de candidatos. Usa PostgreSQL/PostGIS de QA.
+`test_collar_lifecycle.py` comprueba desvinculación y bordes temporales, autorización, la cantidad de consultas SQL del inventario, retiro/reactivación, baja y restauración del bovino con su historial, y eliminación de collares sin historial, incluida la deduplicación de candidatos. Usa PostgreSQL/PostGIS de QA.
 
 `test_hardware_overview.py` verifica con PostgreSQL/PostGIS de QA los grupos de recepción, los límites de vigencia, el conteo de alertas por collar y bovino y el aislamiento entre predios.
 

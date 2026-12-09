@@ -3,6 +3,7 @@ import { query, useData } from './api';
 import { ReportDownloads } from './ReportDownloads';
 import type { Animal, List } from './types';
 import { dateInputValue, Empty, ErrorNotice, eventLabels, Loading, PageTitle, Panel, PanelTitle, PeriodFields, ScrollRegion, type DatePeriod } from './ui';
+import { removalReasons } from './v3types';
 
 const records = {
   inventario: 'Inventario actual',
@@ -74,7 +75,7 @@ export function AnimalReportsPage({ initialAnimal, canSeeIndicators }: { initial
   const [period, setPeriod] = useState(() => lastDays(30));
   const [search, setSearch] = useState('');
   const chooseAnimal = !(filters.kind in indicators);
-  const animals = useData<List<Animal>>(chooseAnimal ? `/animals${query({ limit: '100', q: search })}` : null);
+  const animals = useData<List<Animal>>(chooseAnimal ? `/animals${query({ limit: '100', q: search, registry: 'all' })}` : null);
   const result = useData<Report>(reportPath(applied));
   const data = result.data;
   const maxAlerts = applied.kind === 'serie-alertas' && data ? Math.max(1, ...data.items.map(row => Number(row[3]))) : 1;
@@ -112,7 +113,7 @@ export function AnimalReportsPage({ initialAnimal, canSeeIndicators }: { initial
               <option value="">Todos los bovinos</option>
               {filters.animal_id && !animals.data?.items.some(animal => animal.id === filters.animal_id) &&
                 <option value={filters.animal_id}>Bovino seleccionado</option>}
-              {animals.data?.items.map(animal => <option key={animal.id} value={animal.id}>{animal.diio} · {animal.name}</option>)}
+              {animals.data?.items.map(animal => <option key={animal.id} value={animal.id}>{animal.diio} · {animal.name}{animal.vital_status in removalReasons && ' (eliminado)'}</option>)}
             </select>
           </label></>}
           {hasDates(filters.kind) && <PeriodFields value={period} onChange={setPeriod}

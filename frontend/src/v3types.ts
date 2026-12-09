@@ -114,6 +114,9 @@ export type SupportRequest = {
 };
 export const roleLabels: Record<string, string> = { admin: 'Administrador de plataforma', owner: 'Dueño', worker: 'Trabajador', veterinarian: 'Veterinario', operator: 'Trabajador', viewer: 'Solo lectura' };
 export const changeLabels: Record<string, string> = { animal_profile: 'Ficha técnica', animal_status: 'Estado del bovino', animal_report: 'Reporte del bovino', health_record: 'Registro sanitario', battery_replacement: 'Cambio de batería', health_schedule: 'Agenda sanitaria' };
+export const vitalLabels: Record<string, string> = { active: 'Activo', missing: 'Extraviado', dead: 'Muerto', slaughtered: 'Faenado', sold: 'Vendido', stolen: 'Robado', retired: 'Retirado' };
+/** Estados que sacan al bovino del rebaño activo, nombrados como motivo de eliminación. */
+export const removalReasons: Record<string, string> = { sold: 'Venta', dead: 'Muerte', stolen: 'Robo', slaughtered: 'Faena', retired: 'Otro retiro' };
 export const changeStates: Record<string, string> = { pending: 'Pendiente de aprobación', approved: 'Aprobado', rejected: 'Rechazado', applied: 'Aplicado', direct: 'Aplicado directamente', trusted: 'Aplicado por confianza' };
 export const healthLabels: Record<string, string> = { vaccine: 'Vacuna', vaccination: 'Vacuna', antibiotic: 'Antibiótico', treatment: 'Tratamiento', diagnosis: 'Diagnóstico', pathology: 'Patología', examination: 'Examen', observation: 'Observación', injury: 'Lesión', procedure: 'Procedimiento', other: 'Otro', death: 'Muerte', checkup: 'Control' };
 export const operationLabels: Record<string, string> = { record: 'Registro', correct: 'Corrección', void: 'Anulación', plan: 'Planificada', replace: 'Reprogramada', cancel: 'Cancelada', complete: 'Completada' };

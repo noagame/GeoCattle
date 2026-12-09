@@ -17,6 +17,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import aliased
+from .change_requests import REMOVED_STATUSES
 from .db import get_db
 from .device_candidates import lock_device_identity
 from .device_inventory import create_inventory_device, delete_inventory_device, device_json, devices_json
@@ -32,7 +33,7 @@ from .report_exports import CsvDelimiter, EXPORT_LIMIT, ExportFormat, export_res
 from .schemas import *
 from .farm_access import OUTSIDE_FARM, active_farm, can, entity, operator, owner
 from .security import admin_login_requires_mfa, current_user, service_auth, create_session, token_hash, verify_password, hash_password
-from .domain import ingest, append_audit, freshness, at_time, check_timeouts, clear_animal_monitoring, resolve_assignment_events, reset_pasture_monitoring
+from .domain import ingest, append_audit, freshness, at_time, check_timeouts, clear_animal_monitoring, end_collar_assignment, reset_pasture_monitoring
 from .settings import settings
 
 api_docs_enabled = settings().app_env != 'production'
@@ -201,6 +202,10 @@ def animals_json(db,animals):
         .outerjoin(alerts,alerts.c.animal_id==Animal.id)
         .where(Animal.id.in_(ids)))
     snapshots={row[0]:row[1:] for row in rows}
+    removed=[animal.id for animal in animals if animal.status in REMOVED_STATUSES]
+    removed_at=dict(db.execute(text("""SELECT r.animal_id,max(p.created_at) FROM change_requests r
+        JOIN change_applications p ON p.request_id=r.id
+        WHERE r.action='animal_status' AND r.animal_id=ANY(:ids) GROUP BY r.animal_id"""),{"ids":removed}).all()) if removed else {}
 
     result=[]
     for animal in animals:
@@ -219,7 +224,7 @@ def animals_json(db,animals):
         else:
             status="normal"
         result.append({"id":animal.id,"diio":animal.diio,"name":animal.name,"orientation":animal.orientation,
-                       "version":animal.version,"vital_status":animal.status,"breed":animal.breed,"color":animal.color,
+                       "version":animal.version,"vital_status":animal.status,"removed_at":removed_at.get(animal.id),"breed":animal.breed,"color":animal.color,
                        "sex":animal.sex,"birth_date":animal.birth_date,"enabled":animal.enabled,"sector_id":animal.sector_id,
                        "sector_name":sector_name,"device_id":device.id if device else None,"device_name":device.name if device else None,
                        "status":status,"position_status":position_status,"communication_status":communication,
@@ -310,8 +315,9 @@ def dashboard(user=Depends(current_user),db=Depends(get_db, scope="function")):
     summary={"total":len(animals),**{s:sum(a["status"]==s for a in animals) for s in ("normal","warning","critical","unknown")},"active_events":len(events)}
     return {"farm":{"id":farm.id,"name":farm.name,"environment":farm.environment},"summary":summary,"animals":animals,"events":events_json(db,events),"sectors":[{"id":s.id,"name":s.name} for s in db.scalars(select(Sector).where(Sector.farm_id==farm.id)).all()]}
 @api.get("/animals")
-def animals(q:str=Query(default="",max_length=100),sector_id:UUID|None=None,limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db, scope="function")):
+def animals(q:str=Query(default="",max_length=100),sector_id:UUID|None=None,registry:Literal["active","removed","all"]="active",limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db, scope="function")):
     query=select(Animal).where(Animal.farm_id==user.farm_id)
+    if registry!="all":query=query.where(Animal.status.in_(REMOVED_STATUSES) if registry=="removed" else Animal.status.not_in(REMOVED_STATUSES))
     if q:query=query.where(or_(Animal.diio.ilike(f"%{q}%"),Animal.name.ilike(f"%{q}%")))
     if sector_id:entity(db,Sector,sector_id,user);query=query.where(Animal.sector_id==sector_id)
     total=db.scalar(select(func.count()).select_from(query.subquery()))
@@ -357,6 +363,11 @@ def create_animal(body:AnimalIn,user=Depends(owner),db=Depends(get_db, scope="fu
     if body.sector_id:
         sector=entity(db,Sector,body.sector_id,user)
         if not sector.active:raise HTTPException(409,"Seleccione un sector activo")
+    # Solo se informa del predio activo: el DIIO de otro predio conserva el conflicto genérico.
+    existing=db.scalar(select(Animal).where(Animal.farm_id==user.farm_id,Animal.diio==body.diio))
+    if existing:
+        raise HTTPException(409,"Ese DIIO pertenece a un animal eliminado. Búscalo en Eliminados y restáuralo" if existing.status in REMOVED_STATUSES
+                            else "Ya hay un animal registrado con ese DIIO en el predio")
     a=Animal(id=uuid4(),farm_id=user.farm_id,**body.model_dump());db.add(a);db.flush()
     append_audit(db,user.farm_id,user.id,"animal",a.id,"create",after=body.model_dump(mode="json"))
     from .v3_security import execute
@@ -365,6 +376,7 @@ def create_animal(body:AnimalIn,user=Depends(owner),db=Depends(get_db, scope="fu
 @api.patch("/animals/{animal_id}")
 def update_animal(animal_id:UUID,body:AnimalPatch,user=Depends(owner),db=Depends(get_db, scope="function")):
     a=entity(db,Animal,animal_id,user,True)
+    if a.status in REMOVED_STATUSES:raise HTTPException(409,"El animal está eliminado del registro. Restáuralo antes de editarlo")
     changes=body.model_dump(exclude_unset=True)
     if any(changes.get(k)==None for k in ("name","orientation","enabled") if k in changes):raise HTTPException(422,"Nombre orientación y habilitación no pueden ser nulos")
     if body.sector_id:
@@ -394,15 +406,6 @@ def devices(user=Depends(current_user),db=Depends(get_db, scope="function")):
 @api.post("/devices",status_code=201)
 def create_device(body:DeviceIn,user=Depends(owner),db=Depends(get_db, scope="function")):
     return device_json(db, create_inventory_device(db, user, body))
-
-def end_collar_assignment(db, assignment, user, at):
-    if assignment.valid_from >= at:
-        raise HTTPException(409,"El fin de la asociación debe ser posterior a su inicio")
-    if db.scalar(select(Telemetry.id).where(Telemetry.assignment_id==assignment.id,Telemetry.observed_at>=at).limit(1)):
-        raise HTTPException(409,"La vigencia recortaría lecturas históricas de la asociación anterior. Selecciona una fecha posterior a esas lecturas")
-    assignment.valid_to=at
-    resolve_assignment_events(db,assignment,user.id,at)
-    append_audit(db,user.farm_id,user.id,"assignment",assignment.id,"close",after={"valid_to":at.isoformat()})
 
 @api.post("/assignments/{assignment_id}/close")
 def close_assignment(assignment_id:UUID,body:AssignmentClose|None=None,user=Depends(owner),db=Depends(get_db,scope="function")):

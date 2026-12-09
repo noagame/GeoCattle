@@ -12,7 +12,7 @@ Base `/api/v1`. Fechas ISO 8601 con zona horaria y UUID textuales. GeoJSON WGS84
 ## Consultas
 
 - `GET /dashboard` → `{farm:{id,name,environment},summary:{total,normal,warning,critical,unknown,active_events},animals:Animal[],events:Event[],sectors:Sector[]}`.
-- `GET /animals?q=&sector_id=&limit=100&offset=0` → `{items:Animal[],total}`.
+- `GET /animals?q=&sector_id=&registry=active&limit=100&offset=0` → `{items:Animal[],total}`. `registry` admite `active` (por defecto, sin eliminados), `removed` y `all`. Véase [Eliminación de bovinos](#eliminación-de-bovinos).
 - `GET /animals/{id}` → Animal, ampliado con `collar_assignment` y `pasture_assignment` actuales (o `null`); el listado y dashboard no incorporan estos detalles adicionales.
 - `GET /animals/{id}/assignments?limit=50&offset=0` → `{items:Association[],total}`; máximo 200 por petición, orden de inicio descendente y alcance por predio.
 - `GET /animals/{id}/history?start=&end=&limit=500&offset=0` → `{items:Telemetry[],total}` (orden captura).
@@ -28,10 +28,20 @@ Base `/api/v1`. Fechas ISO 8601 con zona horaria y UUID textuales. GeoJSON WGS84
 - `GET /reports/telemetry.csv` y `GET /reports/telemetry.xlsx` → exportación autorizada de lecturas. Véase [Exportaciones tabulares](#exportaciones-tabulares).
 - `GET /health` sin sesión → estado sin datos del predio.
 
+## Eliminación de bovinos
+
+Eliminar un bovino cambia su estado vital y conserva la fila, sus lecturas, alertas y ficha sanitaria. Se registra con `POST /v3/changes` `{action:"animal_status",animal_id,expected_version,payload:{status},idempotency_key}`:
+
+- Motivos: `sold` (venta), `dead` (muerte), `stolen` (robo), `slaughtered` (faena) y `retired` (otro retiro). `missing` (extraviado) mantiene al bovino entre los activos.
+- Al aplicarse se deshabilita el bovino, se cierran sus asociaciones de collar y pastoreo, se resuelven sus alertas activas y se detienen sus recordatorios sanitarios. El cambio del dueño o administrador se aplica directamente; el del trabajador queda pendiente de aprobación salvo confianza vigente.
+- Sus atenciones pendientes salen de la agenda del predio; el reporte de ese bovino las muestra «Sin efecto: bovino eliminado». Registrar de nuevo su DIIO responde 409 e indica restaurarlo.
+- `status:"active"` lo restaura. El collar y la zona se asignan de nuevo.
+- `Animal` informa el motivo en `vital_status` y la fecha de aplicación en `removed_at` (`null` si está activo o la baja carece de solicitud).
+
 ## Escrituras
 
 - `POST /animals` `{diio,name,orientation:"meat"|"milk",sector_id?}` → Animal.
-- `PATCH /animals/{id}` `{name?,orientation?,sector_id?,enabled?}` → Animal.
+- `PATCH /animals/{id}` `{name?,orientation?,sector_id?,enabled?}` → Animal. Un bovino eliminado responde 409 hasta restaurarlo.
 - `POST /devices` `{hardware_id,dev_eui?,name,transport:"academic"|"lorawan",interval_seconds:300}` → Device.
 - `POST /assignments` `{animal_id,device_id,effective_at?,replace:false}` → asignación. `replace:true` cierra explícitamente la anterior.
 - `POST /assignments/{id}/close` `{effective_at?}` (cuerpo opcional) → asignación cerrada. No crea otra asignación.

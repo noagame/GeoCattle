@@ -1323,3 +1323,29 @@ def test_audit_rows_record_person_and_account_in_v1_and_v3_routes(v3):
     expected = v3.farms['owner'].account_id
     assert [(r.object_type, r.actor_kind, r.account_id) for r in rows] == [
         ('sector', 'user', expected), ('user', 'user', expected)]
+
+def test_removed_animal_stops_health_reminders_and_pending_agenda(v3):
+    from geocattle.v3_api import queue_health_reminders
+    owner = v3.client('owner')
+
+    def change(action, payload):
+        result = owner.post('/api/v1/v3/changes', json=body(v3, action, payload, version=v3.animals['owner'].version))
+        assert result.status_code == 201, result.text
+
+    def reminders():
+        queue_health_reminders(v3.db)
+        return v3.db.execute(text('SELECT count(*) FROM notifications WHERE farm_id=:f AND schedule_id IS NOT NULL'),
+                             {'f': v3.farms['owner'].id}).scalar_one()
+
+    def agenda(**filters):
+        result = owner.get('/api/v1/v3/animal-reports/agenda', params=filters)
+        assert result.status_code == 200, result.text
+        return [row[5] for row in result.json()['items']]
+
+    change('health_schedule', {'kind': 'checkup', 'description': 'Control QA', 'due_at': utcnow().isoformat()})
+    assert len(agenda()) == 1
+    change('animal_status', {'status': 'stolen'})
+    assert reminders() == 0
+    assert agenda() == [] and agenda(animal_id=str(v3.animals['owner'].id)) == ['Sin efecto: bovino eliminado']
+    change('animal_status', {'status': 'active'})
+    assert reminders() == 1

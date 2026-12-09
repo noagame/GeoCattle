@@ -19,8 +19,12 @@ class TechnicalPayload(Strict):
     height_cm: float | None = Field(default=None, gt=0, le=300)
 
 
+# Motivos que sacan al bovino del rebaño activo sin borrar su registro.
+REMOVED_STATUSES = ('dead', 'slaughtered', 'retired', 'sold', 'stolen')
+
+
 class StatusPayload(Strict):
-    status: Literal['active', 'missing', 'dead', 'slaughtered', 'retired']
+    status: Literal['active', 'missing', 'dead', 'slaughtered', 'retired', 'sold', 'stolen']
 
 
 class ReportPayload(Strict):
@@ -254,7 +258,7 @@ def _technical_application(payload):
 
 def _status_application(payload):
     status = payload['status']
-    closed = status in ('dead', 'slaughtered', 'retired')
+    closed = status in REMOVED_STATUSES
     updates = {'status': status}
     if closed or status == 'active':
         updates['enabled'] = not closed

@@ -18,6 +18,7 @@ export type Animal = {
   communication_status: 'recent' | 'absent' | 'unknown';
   geofence_status: 'inside' | 'outside' | 'pending' | 'unknown'; last_telemetry: Telemetry | null; last_position: Telemetry | null;
   position_age_seconds: number | null; active_events: number;
+  version: number; vital_status: string; removed_at: string | null;
   pasture_assignment?: { id: string; geofence_id: string; geofence_name: string; geofence_version: number; sector_id: string; sector_name: string; valid_from: string; valid_to: string | null } | null;
   collar_assignment?: { id: string; device_id: string; valid_from: string; valid_to: string | null } | null;
 };

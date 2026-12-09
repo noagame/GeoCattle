@@ -18,6 +18,7 @@
 - `016_mirror_connections.sql` registra en el servidor los períodos de recepción del PC. El disparador de `mirror_heartbeat` es `ENABLE REPLICA`: solo corre al aplicar la réplica, con nombres calificados por el `search_path` vacío. Su plazo de 60 s coincide con `mirror_api.FIELD_TIMEOUT`.
 - `017_mirror_enrolment.sql` permite `enrolment` en la bandeja y los resultados del espejo. Solo ese tipo carece de `actor_id`.
 - `018_invitation_farms.sql` agrega a `invitations` los predios adicionales a `farm_id`. La API valida que sean de la misma cuenta y omite al aceptar los que ya no están activos.
+- `019_animal_removal.sql` agrega `sold` y `stolen` a `animals.status`. Eliminar un bovino cambia su estado y nunca borra la fila.
 - `device_candidates` mantiene una detección pendiente por hardware y predio. Sus resoluciones conservan el actor y vinculan las aprobaciones con un dispositivo del mismo predio. `device_candidate_captures` conserva los recibos de deduplicación de las tramas detectadas.
 - La migración 010 vincula los desafíos TOTP al factor que les corresponde y permite exigir una inscripción antes de abrir sesión tras una recuperación o un retiro obligatorio. Los cambios conservan los factores activos y cierran los desafíos de acceso e inscripción emitidos antes de la migración.
 

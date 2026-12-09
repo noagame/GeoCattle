@@ -24,6 +24,16 @@ def resolve_assignment_events(db,assignment,actor_id=None,at=None):
         append_audit(db,assignment.farm_id,actor_id,"event",event.id,"resolved",after={"condition":"resolved","reason":"assignment_closed","assignment_id":str(assignment.id)})
 
 
+def end_collar_assignment(db, assignment, user, at):
+    if assignment.valid_from >= at:
+        raise HTTPException(409,"El fin de la asociación debe ser posterior a su inicio")
+    if db.scalar(select(Telemetry.id).where(Telemetry.assignment_id==assignment.id,Telemetry.observed_at>=at).limit(1)):
+        raise HTTPException(409,"La vigencia recortaría lecturas históricas de la asociación anterior. Selecciona una fecha posterior a esas lecturas")
+    assignment.valid_to=at
+    resolve_assignment_events(db,assignment,user.id,at)
+    append_audit(db,user.farm_id,user.id,"assignment",assignment.id,"close",after={"valid_to":at.isoformat()})
+
+
 def clear_animal_monitoring(db,animal_id):
     state=db.get(AnimalState,animal_id,with_for_update=True)
     if state:

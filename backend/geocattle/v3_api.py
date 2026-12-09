@@ -22,7 +22,8 @@ from .mirror_api import queue_write
 from .mirror_policy import WRITE_DENIED,mirror_write
 from .mirror_reads import mark_notice_read,notice_source
 from .mirror_replay import replay_for
-from .models import User,Farm,Animal,RuleSettings,utcnow
+from .domain import clear_animal_monitoring,end_collar_assignment
+from .models import User,Farm,Animal,Assignment,Device,PastureAssignment,RuleSettings,utcnow
 from .report_exports import CsvDelimiter,EXPORT_LIMIT,ExportFormat,export_response
 from .security import current_user,hash_password,invitation_hash,token_hash,verify_password
 from . import farm_access as access
@@ -600,8 +601,15 @@ def persist_application(db, r, actor, animal, plan):
                     VALUES(:measurement_id,:farm_id,:holding_id,:id,:request_id,:weight_kg,:height_cm)""",
                     **common, measurement_id=uuid4(), **plan.measurements)
             if plan.close_assignments:
-                execute(db, 'UPDATE assignments SET valid_to=now() WHERE animal_id=:a AND valid_to IS NULL', a=animal.id)
-                execute(db, 'UPDATE pasture_assignments SET valid_to=now() WHERE animal_id=:a AND valid_to IS NULL', a=animal.id)
+                for device_id in db.scalars(select(Assignment.device_id).where(Assignment.animal_id == animal.id, Assignment.valid_to.is_(None))).all():
+                    access.entity(db, Device, device_id, actor, True)
+                at = utcnow()
+                for assignment in db.scalars(select(Assignment).where(Assignment.animal_id == animal.id, Assignment.valid_to.is_(None)).with_for_update()).all():
+                    end_collar_assignment(db, assignment, actor, at)
+                for zone in db.scalars(select(PastureAssignment).where(PastureAssignment.animal_id == animal.id, PastureAssignment.valid_to.is_(None)).with_for_update()).all():
+                    zone.valid_to = at
+                    audit(db, actor, 'close', 'pasture_assignment', zone.id, after={'valid_to': at.isoformat()})
+                clear_animal_monitoring(db, animal.id)
         case 'animal_reports':
             execute(db, """INSERT INTO animal_reports(id,farm_id,animal_holding_id,request_id,description)
                 VALUES(:id,:farm_id,:holding_id,:request_id,:description)""", **common, **plan.values)
@@ -900,4 +908,5 @@ def queue_health_reminders(db):
       SELECT gen_random_uuid(),s.farm_id,a.owner_user_id,s.id,'in_app','pending','Atención sanitaria próxima o vencida: '||s.description,now(),now()
       FROM effective_health_schedules s JOIN farms f ON f.id=s.farm_id JOIN owner_accounts a ON a.id=f.account_id
       WHERE f.active AND a.active AND s.due_at<=now()+interval '24 hours'
-      AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.schedule_id=s.id AND n.recipient_id=a.owner_user_id AND n.channel='in_app')""")
+      AND NOT EXISTS(SELECT 1 FROM animal_holdings h JOIN animals b ON b.id=h.animal_id WHERE h.id=s.animal_holding_id AND b.status=ANY(:removed))
+      AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.schedule_id=s.id AND n.recipient_id=a.owner_user_id AND n.channel='in_app')""",removed=list(change_rules.REMOVED_STATUSES))

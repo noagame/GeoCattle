@@ -17,13 +17,20 @@ def process_outbox(db,event_id=None):
     query=select(Notification).where(Notification.status=="pending",Notification.channel!="in_app",Notification.next_attempt_at<=now)
     if event_id is not None:query=query.where(Notification.event_id==event_id)
     rows=db.scalars(query.order_by(Notification.created_at).with_for_update(skip_locked=True).limit(20)).all()
+    if not rows:
+        return
+    # Precarga eventos e intentos máximos por lote para evitar N+1 en la bandeja de salida.
+    event_ids={n.event_id for n in rows if n.event_id is not None}
+    events_by_id={e.id:e for e in db.scalars(select(Event).where(Event.id.in_(event_ids)))} if event_ids else {}
+    notice_ids=[n.id for n in rows]
+    last_attempts=dict(db.execute(select(NotificationAttempt.notification_id,func.max(NotificationAttempt.attempt)).where(NotificationAttempt.notification_id.in_(notice_ids)).group_by(NotificationAttempt.notification_id)).all())
     for n in rows:
-        e=db.get(Event,n.event_id)
-        attempt=(db.scalar(select(func.max(NotificationAttempt.attempt)).where(NotificationAttempt.notification_id==n.id)) or 0)+1
+        e=events_by_id.get(n.event_id)
+        attempt=(last_attempts.get(n.id) or 0)+1
         error=None;provider_id=None
         if not cfg.notification_webhook_url:
             status="disabled";error="Canal externo sin configurar; alerta local disponible"
-        elif now-n.created_at>timedelta(hours=cfg.notification_expiry_hours) or e.condition=="resolved":
+        elif now-n.created_at>timedelta(hours=cfg.notification_expiry_hours) or (e is not None and e.condition=="resolved"):
             status="expired";error="Ocurrencia resuelta o aviso vencido"
         else:
             try:
@@ -37,6 +44,22 @@ def process_outbox(db,event_id=None):
         if status=="failed" and attempt<cfg.notification_max_attempts:
             n.next_attempt_at=now+timedelta(seconds=min(3600,60*2**(attempt-1)))
         else:n.status=status
+
+def cleanup_auth_state(db):
+    """Purga desafíos vencidos/consumidos y sesiones o tokens caducados preservando integridad referencial."""
+    # Mantiene una ventana de gracia para presupuestos recientes y conserva sesiones referenciadas por auditoría.
+    db.execute(text("""DELETE FROM auth_challenges
+        WHERE created_at < now() - interval '1 hour'
+          AND (expires_at < now() - interval '1 hour' OR consumed_at IS NOT NULL)"""))
+    db.execute(text("""DELETE FROM account_tokens
+        WHERE expires_at < now() - interval '1 day'
+           OR (consumed_at IS NOT NULL AND consumed_at < now() - interval '1 day')"""))
+    db.execute(text("""DELETE FROM login_sessions s
+        WHERE (s.expires_at < now() - interval '1 day'
+               OR (s.revoked_at IS NOT NULL AND s.revoked_at < now() - interval '1 day'))
+          AND NOT EXISTS (SELECT 1 FROM auth_challenges c WHERE c.session_token_hash = s.token_hash)
+          AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.session_token_hash = s.token_hash)"""))
+
 
 def run_once():
     mode = settings().mirror_mode
@@ -64,6 +87,9 @@ def run_once():
         process_outbox(db)
     with SessionLocal.begin() as db:
         process_invitation_mail(db)
+    with SessionLocal.begin() as db:
+        if db.scalar(text("SELECT pg_try_advisory_xact_lock(804193815)")):
+            cleanup_auth_state(db)
 
 def main():
     logging.basicConfig(level=logging.INFO)

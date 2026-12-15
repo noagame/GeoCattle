@@ -2,7 +2,7 @@
 
 ## Propósito y alcance
 
-`main.py` monta los routers. `v3_api.py` contiene operaciones V3, `hardware_api.py` atiende captura y `v3_receptions.py` alimenta consultas de recepción. `domain.py`, `worker.py` e `ingestor.py` contienen reglas y procesamiento. `collar_rules.py` reúne sin base de datos los plazos por intervalo (`reading_window`: 2 × intervalo + 30 s; `offline_after`: 3 × intervalo + 30 s) y las decisiones de escape, actividad y proximidad; `domain.ingest` consulta PostGIS y guarda. La configuración central está en `settings.py`.
+`main.py` configura `FastAPI`, middlewares y monta directamente todos los routers. El dominio clásico `/api/v1` se reparte entre `herd_api.py`, `field_api.py`, `field_reports_api.py` y `legacy_serializers.py`. Las operaciones V3 se dividen entre `v3_api.py` (perfil, predios, administración, KPIs y auditoría), `v3_schemas.py`, `v3_team.py`, `v3_changes.py`, `v3_change_apply.py`, `v3_gateways.py` y `v3_notices.py`, manteniendo cada archivo bajo 500 líneas y conservando re-exportaciones en `main.py` y `v3_api.py` para scripts y pruebas. `hardware_api.py` atiende captura y `v3_receptions.py` alimenta consultas de recepción. `domain.py`, `worker.py` e `ingestor.py` contienen reglas y procesamiento. `collar_rules.py` reúne sin base de datos los plazos por intervalo (`reading_window`: 2 × intervalo + 30 s; `offline_after`: 3 × intervalo + 30 s) y las decisiones de escape, actividad y proximidad; `domain.ingest` consulta PostGIS y guarda. La configuración central está en `settings.py`.
 
 ## Contratos locales
 

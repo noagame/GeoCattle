@@ -2,7 +2,7 @@
 
 ## Propósito y alcance
 
-Este directorio contiene el paquete FastAPI, el contenedor, las dependencias y pytest. `pyproject.toml` declara requerimientos y `uv.lock` y `requirements.lock` alimentan los flujos de instalación.
+Este directorio contiene el paquete FastAPI, el contenedor, las dependencias, la configuración de Ruff y pytest. `pyproject.toml` declara requerimientos, reglas de Ruff y opciones de pruebas; `uv.lock` y `requirements.lock` alimentan los flujos de instalación.
 
 ## Guía de trabajo
 
@@ -14,7 +14,7 @@ Este directorio contiene el paquete FastAPI, el contenedor, las dependencias y p
 
 ## Verificación
 
-Desde `backend/`, prepara dependencias con `uv sync --extra test`. Para la integración sigue los requisitos de [tests](tests/AGENTS.md).
+Desde `backend/`, prepara dependencias con `uv sync --extra test` y valida estilo con `ruff check geocattle tests`. Para la integración sigue los requisitos de [tests](tests/AGENTS.md).
 
 ## Child DOX Index
 

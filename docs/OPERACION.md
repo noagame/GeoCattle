@@ -139,7 +139,7 @@ Comprime los tres archivos juntos para enviarlos por un canal privado con acceso
 
 Usa la misma versión de GeoCattle que el origen o una más reciente. La copia sustituye los datos de desarrollo del destinatario. El importador comprueba el SHA-256, respalda la base existente en `.runtime/backups/`, restaura en una base vacía del mismo servidor y aplica las migraciones y los permisos con la configuración privada del destino. Activa la base preparada después de esas comprobaciones. Si la copia requiere una migración que falta en el código local, actualiza el repositorio y vuelve a importar. Mantén el entorno en desarrollo con `SIMULATION_ENABLED=false`.
 
-**Windows nativo.** Completa la [instalación desde cero](../README.md) hasta inicializar el clúster PostgreSQL/PostGIS. Detén el prototipo activo y cualquier captura iniciada aparte. Desde la raíz, con los archivos extraídos en `.runtime/compartir/recibido/`, ejecuta:
+**Windows nativo.** Completa la [instalación desde cero](INSTALACION.md#instalación-desde-cero-en-windows) hasta inicializar el clúster PostgreSQL/PostGIS. Detén el prototipo activo y cualquier captura iniciada aparte. Desde la raíz, con los archivos extraídos en `.runtime/compartir/recibido/`, ejecuta:
 
 ```powershell
 .\Detener-Prototipo.ps1

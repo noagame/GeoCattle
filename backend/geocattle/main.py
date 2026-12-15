@@ -31,7 +31,7 @@ from .mirror_replay import replay_for
 from .models import *
 from .report_exports import CsvDelimiter, EXPORT_LIMIT, ExportFormat, export_response
 from .schemas import *
-from .farm_access import OUTSIDE_FARM, active_farm, can, entity, operator, owner
+from .farm_access import OUTSIDE_FARM, active_farm, can, entity, farm_scope, operator, owner
 from .security import admin_login_requires_mfa, current_user, service_auth, create_session, token_hash, verify_password, hash_password
 from .domain import ingest, append_audit, freshness, at_time, check_timeouts, clear_animal_monitoring, end_collar_assignment, reset_pasture_monitoring
 from .settings import settings
@@ -59,9 +59,18 @@ class RequestBodyLimit:
 
         detail = 'El cuerpo de la solicitud supera el límite de 2 MiB'
         length = Headers(scope=scope).get('content-length')
-        if length is not None and int(length) > MAX_REQUEST_BODY_BYTES:
-            await JSONResponse({'detail': detail}, status_code=413)(scope, receive, send)
-            return
+        if length is not None:
+            try:
+                content_length = int(length)
+            except ValueError:
+                await JSONResponse({'detail': 'Encabezado Content-Length inválido'}, status_code=400)(scope, receive, send)
+                return
+            if content_length < 0:
+                await JSONResponse({'detail': 'Encabezado Content-Length inválido'}, status_code=400)(scope, receive, send)
+                return
+            if content_length > MAX_REQUEST_BODY_BYTES:
+                await JSONResponse({'detail': detail}, status_code=413)(scope, receive, send)
+                return
 
         received = 0
 
@@ -92,6 +101,7 @@ allowed_hosts = [host.strip() for host in settings().allowed_hosts.split(",") if
 if allowed_hosts:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts, www_redirect=False)
 api=APIRouter(prefix="/api/v1")
+MAX_LOGIN_ATTEMPT_BUCKETS = 10_000
 login_attempts: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
 login_attempts_lock = Lock()
 dummy_hash=hash_password(secrets.token_urlsafe(32))
@@ -107,6 +117,14 @@ async def validation_error(request,exc):
     errors=[".".join(str(x) for x in e["loc"])+": "+e["msg"] for e in exc.errors()]
     return JSONResponse(status_code=422,content={"detail":"; ".join(errors)})
 
+def _safe_content_length(headers) -> int:
+    # Encabezados malformados ya rechazados en el middleware no deben fallar al registrar métricas.
+    try:
+        return max(0, int(headers.get('content-length', '0')))
+    except ValueError:
+        return 0
+
+
 def persist_request_metrics(request,response,elapsed_ms):
     from .db import SessionLocal
     from .v3_security import execute
@@ -115,7 +133,7 @@ def persist_request_metrics(request,response,elapsed_ms):
         execute(metrics_db,"INSERT INTO request_metrics(id,account_id,farm_id,actor_id,request_id,method,route_template,status_code,duration_ms,request_bytes,response_bytes) VALUES(:i,(SELECT account_id FROM farms WHERE id=:f),:f,:u,:r,:m,:p,:s,:d,:b,:o)",
                 i=uuid4(),f=getattr(actor,'farm_id',None),u=getattr(actor,'id',None),r=request.state.request_id,
                 m=request.method,p=getattr(request.scope.get('route'),'path','unmatched'),s=response.status_code,
-                d=elapsed_ms,b=int(request.headers.get('content-length','0')),o=int(response.headers.get('content-length','0')))
+                d=elapsed_ms,b=_safe_content_length(request.headers),o=_safe_content_length(response.headers))
 
 @app.middleware("http")
 async def security_headers(request,call_next):
@@ -267,6 +285,9 @@ def login(body:LoginIn,request:Request,response:Response,db=Depends(get_db, scop
             if login_attempts[oldest][-1] >= cutoff:
                 break
             del login_attempts[oldest]
+        if key not in login_attempts:
+            while len(login_attempts) >= MAX_LOGIN_ATTEMPT_BUCKETS:
+                login_attempts.popitem(last=False)
         attempts = login_attempts.setdefault(key, deque())
         while attempts and attempts[0] < cutoff:
             attempts.popleft()
@@ -318,7 +339,9 @@ def dashboard(user=Depends(current_user),db=Depends(get_db, scope="function")):
 def animals(q:str=Query(default="",max_length=100),sector_id:UUID|None=None,registry:Literal["active","removed","all"]="active",limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db, scope="function")):
     query=select(Animal).where(Animal.farm_id==user.farm_id)
     if registry!="all":query=query.where(Animal.status.in_(REMOVED_STATUSES) if registry=="removed" else Animal.status.not_in(REMOVED_STATUSES))
-    if q:query=query.where(or_(Animal.diio.ilike(f"%{q}%"),Animal.name.ilike(f"%{q}%")))
+    if q:
+        escaped = f"%{_escape_like(q)}%"
+        query = query.where(or_(Animal.diio.ilike(escaped, escape="\\"), Animal.name.ilike(escaped, escape="\\")))
     if sector_id:entity(db,Sector,sector_id,user);query=query.where(Animal.sector_id==sector_id)
     total=db.scalar(select(func.count()).select_from(query.subquery()))
     return {"items":animals_json(db,db.scalars(query.order_by(Animal.diio).limit(limit).offset(offset)).all()),"total":total}
@@ -358,18 +381,23 @@ def association_history(animal_id:UUID,limit:int=Query(50,ge=1,le=200),offset:in
         WHERE x.animal_id=:animal AND x.farm_id=:farm
         ) history ORDER BY valid_from DESC,id DESC LIMIT :limit OFFSET :offset"""),params).mappings().all()
     return {"items":[dict(row) for row in items],"total":total}
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @api.post("/animals",status_code=201)
 def create_animal(body:AnimalIn,user=Depends(owner),db=Depends(get_db, scope="function")):
+    farm_id = farm_scope(user)
     if body.sector_id:
         sector=entity(db,Sector,body.sector_id,user)
         if not sector.active:raise HTTPException(409,"Seleccione un sector activo")
     # Solo se informa del predio activo: el DIIO de otro predio conserva el conflicto genérico.
-    existing=db.scalar(select(Animal).where(Animal.farm_id==user.farm_id,Animal.diio==body.diio))
+    existing=db.scalar(select(Animal).where(Animal.farm_id==farm_id,Animal.diio==body.diio))
     if existing:
         raise HTTPException(409,"Ese DIIO pertenece a un animal eliminado. Búscalo en Eliminados y restáuralo" if existing.status in REMOVED_STATUSES
                             else "Ya hay un animal registrado con ese DIIO en el predio")
-    a=Animal(id=uuid4(),farm_id=user.farm_id,**body.model_dump());db.add(a);db.flush()
-    append_audit(db,user.farm_id,user.id,"animal",a.id,"create",after=body.model_dump(mode="json"))
+    a=Animal(id=uuid4(),farm_id=farm_id,**body.model_dump());db.add(a);db.flush()
+    append_audit(db,farm_id,user.id,"animal",a.id,"create",after=body.model_dump(mode="json"))
     from .v3_security import execute
     execute(db,"INSERT INTO animal_holdings(id,animal_id,farm_id,valid_from,reason) VALUES(:id,:a,:f,now(),'registration')",id=uuid4(),a=a.id,f=a.farm_id)
     return animals_json(db,[a])[0]
@@ -454,7 +482,8 @@ def sectors(user=Depends(current_user),db=Depends(get_db, scope="function")):
     return {"items":[{"id":s.id,"name":s.name,"land_use":s.land_use,"description":s.description,"active":s.active} for s in items],"total":len(items)}
 @api.post("/sectors",status_code=201)
 def create_sector(body:SectorIn,user=Depends(owner),db=Depends(get_db, scope="function")):
-    s=Sector(id=uuid4(),farm_id=user.farm_id,**body.model_dump());db.add(s);db.flush();append_audit(db,user.farm_id,user.id,"sector",s.id,"create",after={"name":s.name});return {"id":s.id,"name":s.name}
+    farm_id = farm_scope(user)
+    s=Sector(id=uuid4(),farm_id=farm_id,**body.model_dump());db.add(s);db.flush();append_audit(db,farm_id,user.id,"sector",s.id,"create",after={"name":s.name});return {"id":s.id,"name":s.name}
 @api.get("/geofences")
 def fences(user=Depends(current_user),db=Depends(get_db, scope="function")):
     items=db.scalars(select(Geofence).where(Geofence.farm_id==user.farm_id).order_by(Geofence.sector_id,Geofence.version.desc())).all()
@@ -589,7 +618,8 @@ def update_settings(body:SettingsIn,user=Depends(owner),db=Depends(get_db, scope
     return settings_response(r,user)
 @api.get("/audit")
 def audit(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(owner),db=Depends(get_db, scope="function")):
-    query=select(Audit).where(Audit.farm_id==user.farm_id)
+    farm_id = farm_scope(user)
+    query=select(Audit).where(Audit.farm_id==farm_id)
     if not can(user,"audit.platform"):
         query=query.where(Audit.object_type!="account_request", Audit.action!="account_closure_requested")
     return {"items":[{k:getattr(a,k) for k in ["id","actor_id","object_type","object_id","action","at","before","after"]} for a in db.scalars(query.order_by(Audit.at.desc()).limit(limit).offset(offset)).all()],"total":db.scalar(select(func.count()).select_from(query.subquery()))}

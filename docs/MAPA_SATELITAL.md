@@ -15,7 +15,7 @@ El generador reproyecta el mosaico a Web Mercator y aplica los mismos percentile
 
 El PC del campo ofrece este mosaico como **Satélite local**. La web espejo sirve **Satélite en línea** desde Esri World Imagery y omite el manifiesto local. [Mapas del despliegue](DESPLIEGUE_DEBIAN_CLOUDFLARE.md#mapas)
 
-Instala `rasterio` y `Pillow` en un entorno Python aparte y ejecuta el siguiente comando desde la raíz. [Preparar el entorno](../README.md#mapa-local-y-traslado-de-collares)
+Instala `rasterio` y `Pillow` en un entorno Python aparte y ejecuta el siguiente comando desde la raíz. [Preparar el entorno](INSTALACION.md#mapa-local-y-traslado-de-collares)
 
 ```bash
 python scripts/preparar_mapa_satelital.py --araucania

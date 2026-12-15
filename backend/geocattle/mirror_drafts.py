@@ -15,7 +15,7 @@ from .security import current_user
 from .settings import settings
 from .farm_access import ensure, farm_scope, record
 from .v3_api import ChangeIn, Strict, lock_change, submit
-from .v3_security import execute, one, rows
+from .v3_security import one, rows
 
 
 router = APIRouter(prefix=DRAFTS, tags=['Borradores V3'])

@@ -50,7 +50,7 @@ def labelled(kind, columns, row):
     if not labels:
         return row
     return [labels.get(column, {}).get(value, value) if isinstance(value, str) else value
-            for column, value in zip(columns, row)]
+            for column, value in zip(columns, row, strict=False)]
 REPORT_TITLES = {
     'inventario': 'Inventario actual', 'sanidad': 'Ficha sanitaria', 'agenda': 'Agenda sanitaria',
     'mediciones': 'Mediciones', 'observaciones': 'Observaciones del rebaño',

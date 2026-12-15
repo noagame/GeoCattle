@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from fastapi import Depends, HTTPException, Request
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError, VerificationError
-from sqlalchemy import select
 from .db import get_db
 from .mirror_replay import replay_for
 from .models import LoginSession, User, utcnow

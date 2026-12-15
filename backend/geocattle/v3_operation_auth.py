@@ -45,7 +45,7 @@ def operation_digest(method, path, payload, farm_id):
             sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False,
         )
     except (TypeError, ValueError):
-        raise HTTPException(422, 'La operación requiere un objeto JSON válido')
+        raise HTTPException(422, 'La operación requiere un objeto JSON válido') from None
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 

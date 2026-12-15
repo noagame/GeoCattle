@@ -19,6 +19,7 @@
 - `017_mirror_enrolment.sql` permite `enrolment` en la bandeja y los resultados del espejo. Solo ese tipo carece de `actor_id`.
 - `018_invitation_farms.sql` agrega a `invitations` los predios adicionales a `farm_id`. La API valida que sean de la misma cuenta y omite al aceptar los que ya no están activos.
 - `019_animal_removal.sql` agrega `sold` y `stolen` a `animals.status`. Eliminar un bovino cambia su estado y nunca borra la fila.
+- `020_operational_indexes.sql` agrega índices operacionales compuestos, parciales, FK y espaciales (`IF NOT EXISTS`) sobre telemetría, factores MFA activos, notificaciones, desafíos, sesiones, auditoría por sesión, eventos activos por animal, acciones, tratamientos, mediciones, reportes, pastoreos activos, posición de gateways y métricas de petición.
 - `device_candidates` mantiene una detección pendiente por hardware y predio. Sus resoluciones conservan el actor y vinculan las aprobaciones con un dispositivo del mismo predio. `device_candidate_captures` conserva los recibos de deduplicación de las tramas detectadas.
 - La migración 010 vincula los desafíos TOTP al factor que les corresponde y permite exigir una inscripción antes de abrir sesión tras una recuperación o un retiro obligatorio. Los cambios conservan los factores activos y cierran los desafíos de acceso e inscripción emitidos antes de la migración.
 

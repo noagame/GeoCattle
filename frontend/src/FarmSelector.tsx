@@ -45,7 +45,7 @@ export function FarmSelector({
     ? 'Selecciona un predio'
     : 'Sin predios asignados';
 
-  const subLabel = isAdmin ? 'CONTEXTO DE SOPORTE' : 'PREDIO ACTUAL';
+  const subLabel = isAdmin ? 'Contexto de soporte' : 'Predio actual';
   const isDisabled = isBusy || (!farms.length && !isAdmin);
 
   useEffect(() => {
@@ -185,20 +185,23 @@ export function FarmSelector({
               const isSelected = option.id === (currentFarmId ?? '');
               const isHighlighted = index === highlightedIndex;
               return (
-                <li
-                  key={option.id || '__global'}
-                  id={`farm-opt-${uniqueId}-${index}`}
-                  role="option"
-                  aria-selected={isSelected}
-                  className={`farm-selector-option ${isSelected ? 'selected' : ''} ${
-                    isHighlighted ? 'highlighted' : ''
-                  }`}
-                  onClick={() => handleSelect(option.id)}
-                  onMouseEnter={() => setHighlightedIndex(index)}
-                  title={option.name}
-                >
-                  <span className="farm-option-name">{option.name}</span>
-                  {isSelected && <Check size={14} className="farm-option-check" aria-hidden="true" />}
+                <li key={option.id || '__global'} role="none">
+                  <button
+                    type="button"
+                    id={`farm-opt-${uniqueId}-${index}`}
+                    role="option"
+                    aria-selected={isSelected}
+                    tabIndex={-1}
+                    className={`farm-selector-option ${isSelected ? 'selected' : ''} ${
+                      isHighlighted ? 'highlighted' : ''
+                    }`}
+                    onClick={() => handleSelect(option.id)}
+                    onMouseEnter={() => setHighlightedIndex(index)}
+                    title={option.name}
+                  >
+                    <span className="farm-option-name">{option.name}</span>
+                    {isSelected && <Check size={14} className="farm-option-check" aria-hidden="true" />}
+                  </button>
                 </li>
               );
             })}

@@ -2,7 +2,7 @@
 
 ## Propósito y alcance
 
-Este ámbito contiene operación, contratos, arquitectura, diseño V3, planificación y evidencias. `GeoCattle_Especificacion_V3/` conserva una copia de entrega de la especificación, `modelo-logico-v2/` contiene el modelo anterior y `evidencias/` conserva resultados fechados.
+Este ámbito contiene operación, contratos, arquitectura, diseño V3 (`especificacion-v3/`), decisiones arquitectónicas (`adr/`), guía de instalación detallada (`INSTALACION.md`), planificación y evidencias. `modelo-logico-v2/` contiene el modelo anterior y `evidencias/` conserva resultados fechados.
 
 ## Guía de trabajo
 

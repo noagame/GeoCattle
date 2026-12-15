@@ -77,7 +77,7 @@ python3 scripts/docker_project.py start --environment production --env-file .env
   --admin-email admin@example.com
 ```
 
-PostgreSQL/PostGIS conserva los datos en el volumen `database-data`. Compose espera a PostgreSQL, aplica las migraciones pendientes, inicia la API y el worker y comprueba nginx antes de conectar el túnel. Las herramientas de Compose crean el propietario con `ADMIN_PASSWORD` y el administrador V3 con `V3_ADMIN_PASSWORD`. Las cuentas existentes conservan sus credenciales. El administrador debe enrolar TOTP. El arranque de actualizaciones omite los argumentos de alta. [Administrador V3](../README.md#acceso-de-administrador)
+PostgreSQL/PostGIS conserva los datos en el volumen `database-data`. Compose espera a PostgreSQL, aplica las migraciones pendientes, inicia la API y el worker y comprueba nginx antes de conectar el túnel. Las herramientas de Compose crean el propietario con `ADMIN_PASSWORD` y el administrador V3 con `V3_ADMIN_PASSWORD`. Las cuentas existentes conservan sus credenciales. El administrador debe enrolar TOTP. El arranque de actualizaciones omite los argumentos de alta. [Administrador V3](INSTALACION.md#acceso-de-administrador)
 
 ```bash
 export COMPOSE_FILE=compose.yaml:compose.cloudflare.yaml

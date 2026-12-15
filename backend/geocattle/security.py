@@ -1,7 +1,10 @@
 import hashlib
 import hmac
 import secrets
+import time
+from collections import OrderedDict, deque
 from datetime import timedelta
+from threading import Lock
 from types import SimpleNamespace
 from fastapi import Depends, HTTPException, Request
 from argon2 import PasswordHasher
@@ -40,13 +43,79 @@ def admin_login_requires_mfa(request: Request) -> bool:
     )
 
 
-def check_session_csrf(request, session):
-    if not matches_secret_header(request, "X-CSRF-Token", session.csrf_token):
-        raise HTTPException(403, "Token CSRF inválido")
+def public_origin(request: Request) -> None:
+    """Valida el encabezado Origin cuando está presente en solicitudes del navegador."""
     origin = request.headers.get("origin")
     allowed = {s.strip() for s in settings().allowed_origins.split(",") if s.strip()}
     if origin and origin not in allowed:
         raise HTTPException(403, "Origen no autorizado")
+
+
+class AttemptLimiter:
+    """Limitador acotado en memoria por ventana deslizante con bloqueo y exclusión LRU."""
+
+    def __init__(self, max_attempts: int = 10, window_seconds: int = 300, max_buckets: int = 10_000):
+        self.max_attempts = max_attempts
+        self.window_seconds = window_seconds
+        self.max_buckets = max_buckets
+        self.lock = Lock()
+        self.buckets: OrderedDict[object, deque[float]] = OrderedDict()
+        self.clock = time.monotonic
+
+    def _prune_expired(self, cutoff: float) -> None:
+        # La cola mantiene los accesos ordenados; basta inspeccionar la cabeza más antigua.
+        while self.buckets:
+            oldest = next(iter(self.buckets))
+            if self.buckets[oldest] and self.buckets[oldest][-1] >= cutoff:
+                break
+            del self.buckets[oldest]
+
+    def _evict_overflow(self) -> None:
+        while len(self.buckets) >= self.max_buckets:
+            self.buckets.popitem(last=False)
+
+    def check(self, key) -> None:
+        now = self.clock()
+        cutoff = now - self.window_seconds
+        with self.lock:
+            self._prune_expired(cutoff)
+            attempts = self.buckets.get(key)
+            if attempts is None:
+                return
+            while attempts and attempts[0] < cutoff:
+                attempts.popleft()
+            if not attempts:
+                del self.buckets[key]
+                return
+            if len(attempts) >= self.max_attempts:
+                self.buckets.move_to_end(key)
+                raise HTTPException(429, "Demasiados intentos; espera cinco minutos")
+
+    def record(self, key) -> None:
+        now = self.clock()
+        cutoff = now - self.window_seconds
+        with self.lock:
+            self._prune_expired(cutoff)
+            if key not in self.buckets:
+                self._evict_overflow()
+            attempts = self.buckets.setdefault(key, deque())
+            while attempts and attempts[0] < cutoff:
+                attempts.popleft()
+            if len(attempts) >= self.max_attempts:
+                self.buckets.move_to_end(key)
+                raise HTTPException(429, "Demasiados intentos; espera cinco minutos")
+            attempts.append(now)
+            self.buckets.move_to_end(key)
+
+    def clear(self, key) -> None:
+        with self.lock:
+            self.buckets.pop(key, None)
+
+
+def check_session_csrf(request, session):
+    if not matches_secret_header(request, "X-CSRF-Token", session.csrf_token):
+        raise HTTPException(403, "Token CSRF inválido")
+    public_origin(request)
 
 
 def current_user(request: Request,db=Depends(get_db, scope="function")):

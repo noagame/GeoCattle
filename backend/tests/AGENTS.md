@@ -28,7 +28,7 @@ Pytest cubre reglas, configuración, autenticación y API. `test_rules.py` es la
 - `test_mirror_mode.py` verifica la aceptación web de invitaciones con `SESSION_SECRET` distinto, su cifrado, envío único, aplicación y rechazo si se revocó.
 - `test_usb_receiver_mirror.py` comprueba la publicación USB por predio, la idempotencia del snapshot y su vigencia en la API del espejo con PostGIS de QA. Los casos de archivo ausente o ilegible y del worker en réplica se pueden ejecutar sin base.
 - Para soporte del espejo, `test_mirror_mode.py` verifica sesión, CSRF, MFA de administrador, privacidad, autoría y reentrega del mismo folio.
-- `test_production_security.py` verifica documentación, CORS, dependencias de autenticación y el límite de cuerpos HTTP con longitud declarada o por partes, sin base. Con PostgreSQL de QA verifica la cookie segura, CSRF al cerrar sesión, vencimiento y protección de la bandeja y la auditoría del espejo. `test_v3_account.py` verifica que cambiar o restablecer la contraseña consume los desafíos pendientes.
+- `test_production_security.py` verifica documentación, CORS, dependencias de autenticación y el límite de cuerpos HTTP con longitud declarada o por partes, sin base. Con PostgreSQL de QA verifica la cookie segura, CSRF al cerrar sesión, vencimiento y protección de la bandeja y la auditoría del espejo. `test_v3_account.py` verifica que cambiar o restablecer la contraseña consume los desafíos pendientes. `test_security_hardening.py` verifica `409 NO_FARM` en `/audit`, `/animals` y `/sectors`, origen y limitadores en `/enrol`, `/enrol/preview`, `/password/reset` y `/mfa/recovery-login`, `Content-Length` inválido y escape `ILIKE`.
 
 ## Verificación
 

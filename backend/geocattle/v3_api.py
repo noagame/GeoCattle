@@ -25,7 +25,7 @@ from .mirror_replay import replay_for
 from .domain import clear_animal_monitoring,end_collar_assignment
 from .models import User,Farm,Animal,Assignment,Device,PastureAssignment,RuleSettings,utcnow
 from .report_exports import CsvDelimiter,EXPORT_LIMIT,ExportFormat,export_response
-from .security import current_user,hash_password,invitation_hash,token_hash,verify_password
+from .security import AttemptLimiter, current_user, hash_password, invitation_hash, public_origin, token_hash, verify_password
 from . import farm_access as access
 from .farm_period import instant_range as query_period
 from .farm_access import can,ensure,farm_scope,is_platform_admin,owner,platform_admin,team_manager
@@ -34,6 +34,11 @@ from .audit_log import audit,global_audit
 from .v3_security import VISIBLE_FARM_ENVIRONMENT,farms_for,rows,one,execute
 from .v3_operation_auth import require_operation
 router=APIRouter(prefix='/api/v1/v3',tags=['Role workspaces V3'])
+_enrol_preview_ip_limiter = AttemptLimiter(max_attempts=20, window_seconds=300, max_buckets=10_000)
+_enrol_preview_token_limiter = AttemptLimiter(max_attempts=10, window_seconds=300, max_buckets=10_000)
+_enrol_ip_limiter = AttemptLimiter(max_attempts=30, window_seconds=300, max_buckets=10_000)
+_enrol_token_limiter = AttemptLimiter(max_attempts=10, window_seconds=300, max_buckets=10_000)
+_enrol_account_limiter = AttemptLimiter(max_attempts=10, window_seconds=300, max_buckets=10_000)
 class Strict(BaseModel):model_config=ConfigDict(extra='forbid')
 class ProfileIn(Strict):
     full_name:str=Field(min_length=1,max_length=150)
@@ -418,25 +423,51 @@ def enrol_context(db,token,lock=False):
 
 @router.post('/enrol/preview')
 @mirror_write('local')
-def preview_enrol(body:EnrolTokenIn,db=Depends(get_db,scope='function')):
-    item,target=enrol_context(db,body.token)
+def preview_enrol(body:EnrolTokenIn,request:Request,db=Depends(get_db,scope='function')):
+    public_origin(request)
+    host = request.client.host if request.client else 'unknown'
+    inv_hash = invitation_hash(body.token)
+    _enrol_preview_ip_limiter.check(host)
+    _enrol_preview_token_limiter.check((host, inv_hash))
+    try:
+        item, target = enrol_context(db, body.token)
+    except HTTPException as exc:
+        if exc.status_code != 429:
+            _enrol_preview_ip_limiter.record(host)
+            _enrol_preview_token_limiter.record((host, inv_hash))
+        raise
     return {'email':item['email'],'role_code':item['role_code'],'farm_names':[farm['name'] for farm in item['farms']],
         'expires_at':item['expires_at'],'account_exists':target is not None}
 
 @router.post('/enrol',status_code=201)
 @mirror_write('enrolment', sealed=('token', 'password'))
 def enrol(body:EnrolIn,request:Request,db=Depends(get_db,scope='function')):
+    public_origin(request)
+    host = request.client.host if request.client else 'unknown'
+    inv_hash = invitation_hash(body.token)
+    _enrol_ip_limiter.check(host)
+    _enrol_token_limiter.record((host, inv_hash))
     replica = settings().mirror_mode == 'replica'
-    item,target=enrol_context(db,body.token,lock=not replica);farms=item['farms']
+    target = None
+    try:
+        item,target=enrol_context(db,body.token,lock=not replica);farms=item['farms']
+        if target:
+            _enrol_account_limiter.record((host, target.username))
+            if not verify_password(target.password_hash,body.password):
+                raise HTTPException(401,'Usa la contraseña actual de tu cuenta para aceptar esta invitación')
+            existing={m['farm_id'] for m in rows(db,'SELECT farm_id FROM farm_memberships WHERE user_id=:u AND valid_to IS NULL',u=target.id)}
+            farms=[farm for farm in farms if farm['id'] not in existing]
+            if not farms:raise HTTPException(409,'Ya existe una membresía en este predio')
+        else:
+            if len(body.password)<12:raise HTTPException(422,'La contraseña nueva requiere al menos 12 caracteres')
+            if not body.full_name or not body.full_name.strip():raise HTTPException(422,'Indica tu nombre completo para crear la cuenta')
+    except HTTPException as exc:
+        if exc.status_code != 429:
+            _enrol_ip_limiter.record(host)
+        raise
+    _enrol_token_limiter.clear((host, inv_hash))
     if target:
-        if not verify_password(target.password_hash,body.password):
-            raise HTTPException(401,'Usa la contraseña actual de tu cuenta para aceptar esta invitación')
-        existing={m['farm_id'] for m in rows(db,'SELECT farm_id FROM farm_memberships WHERE user_id=:u AND valid_to IS NULL',u=target.id)}
-        farms=[farm for farm in farms if farm['id'] not in existing]
-        if not farms:raise HTTPException(409,'Ya existe una membresía en este predio')
-    else:
-        if len(body.password)<12:raise HTTPException(422,'La contraseña nueva requiere al menos 12 caracteres')
-        if not body.full_name or not body.full_name.strip():raise HTTPException(422,'Indica tu nombre completo para crear la cuenta')
+        _enrol_account_limiter.clear((host, target.username))
     if replica:
         return queue_write(request, db, SimpleNamespace(id=None, farm_id=item['farm_id'], role=None), body, ident=item['id'])
     if not target:

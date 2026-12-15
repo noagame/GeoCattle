@@ -1,8 +1,6 @@
 """Seguridad de cuenta, solicitudes de soporte privadas y recuperación asistida."""
 import re
 import secrets
-import time
-from collections import defaultdict, deque
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Annotated, Literal
@@ -19,7 +17,7 @@ from .mirror_replay import replay_for
 from .models import Farm, User, utcnow
 from .farm_access import is_platform_admin
 from .mirror_policy import mirror_write
-from .security import admin_login_requires_mfa, current_user, hash_password, token_hash, verify_password
+from .security import AttemptLimiter, admin_login_requires_mfa, current_user, hash_password, public_origin, token_hash, verify_password
 from .settings import settings
 from .v3_auth import issue_session
 from .v3_security import (
@@ -29,7 +27,11 @@ from .v3_security import (
 
 
 router = APIRouter(prefix='/api/v1/auth', tags=['Account and recovery V3'])
-_unknown_attempts = defaultdict(deque)
+_recovery_limiter = AttemptLimiter(max_attempts=10, window_seconds=300, max_buckets=10_000)
+_unknown_attempts = _recovery_limiter.buckets
+_unknown_attempts_lock = _recovery_limiter.lock
+_reset_ip_limiter = AttemptLimiter(max_attempts=20, window_seconds=300, max_buckets=10_000)
+_reset_token_limiter = AttemptLimiter(max_attempts=10, window_seconds=300, max_buckets=10_000)
 _dummy_hash = hash_password(secrets.token_urlsafe(32))
 
 
@@ -294,24 +296,15 @@ def recovery_codes(body: Reauthenticate, request: Request, user=Depends(current_
     return {'recovery_codes': codes, 'display_once': True}
 
 
-def _public_origin(request):
-    origin = request.headers.get('origin')
-    if origin and origin not in {s.strip() for s in settings().allowed_origins.split(',')}:
-        raise HTTPException(403, 'Origen no autorizado')
+_public_origin = public_origin
 
 
 @router.post('/mfa/recovery-login')
 def recovery_login(body: RecoveryLogin, request: Request, response: Response, db=Depends(get_db, scope='function')):
     _public_origin(request)
-    # Las identidades desconocidas también tienen una carga de verificación de contraseña acotada.
+    # Las identidades desconocidas también tienen una carga de verificación de contraseña acotada y protegida por lock.
     key = (request.client.host if request.client else 'unknown', body.username.strip().lower())
-    attempts = _unknown_attempts[key]
-    now = time.monotonic()
-    while attempts and attempts[0] < now - 300:
-        attempts.popleft()
-    if len(attempts) >= 10:
-        raise HTTPException(429, 'Demasiados intentos; espera cinco minutos')
-    attempts.append(now)
+    _recovery_limiter.record(key)
     identity = db.scalar(select(User).where(User.username == key[1]))
     if not identity:
         verify_password(_dummy_hash, body.password)
@@ -340,7 +333,7 @@ def recovery_login(body: RecoveryLogin, request: Request, response: Response, db
     result = issue_session(db, identity, response, mfa=True)
     audit(db, request.state.actor if hasattr(request.state, 'actor') else identity,
         'mfa_recovery_login', 'security', identity.id, after={'recovery_code_consumed': True, 'mfa_preserved': True})
-    attempts.clear()
+    _recovery_limiter.clear(key)
     return result
 
 
@@ -371,7 +364,10 @@ def issue_password_reset(body: ResetIssue, request: Request, user=Depends(curren
 @router.post('/password/reset')
 def reset_password(body: ResetConsume, request: Request, response: Response, db=Depends(get_db, scope='function')):
     _public_origin(request)
+    host = request.client.host if request.client else 'unknown'
     hashed = token_hash(body.token)
+    _reset_ip_limiter.record(host)
+    _reset_token_limiter.record((host, hashed))
     candidate = one(db, "SELECT user_id FROM account_tokens WHERE token_hash=:t AND purpose='reset_password'", t=hashed)
     if not candidate:
         raise HTTPException(401, 'Enlace de recuperación inválido o vencido')
@@ -389,4 +385,5 @@ def reset_password(body: ResetConsume, request: Request, response: Response, db=
     audit(db, identity, 'password_reset_completed', 'user', identity.id,
         after={'all_sessions_revoked': True, 'mfa_preserved': True})
     _clear_cookie(response)
+    _reset_token_limiter.clear((host, hashed))
     return {'changed': True, 'reauthentication_required': True}

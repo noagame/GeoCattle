@@ -38,7 +38,8 @@ def health(**updates):
 
 
 def test_health_validity_and_history():
-    plan = lambda payload, original=None: rules.plan_application('health_record', payload, now=NOW, holding=HOLDING, original=original, requester_id=ACTOR, requester_role='worker')
+    def plan(payload, original=None):
+        return rules.plan_application('health_record', payload, now=NOW, holding=HOLDING, original=original, requester_id=ACTOR, requester_role='worker')
     assert isinstance(plan(health()), rules.Application)
     error(plan(health(occurred_at=(NOW - timedelta(days=2)).isoformat())), 422, 'Evento fuera de la permanencia del animal')
     error(plan(health(target_event_id=str(uuid4())), rules.OriginalEvent('observation', ACTOR, 'void', False)), 409, 'No se corrige una anulación; crea un registro documentado nuevo')

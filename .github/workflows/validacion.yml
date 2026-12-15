@@ -121,7 +121,9 @@ jobs:
       - name: Instalar dependencias de dominio
         run: |
           python -m pip install -r backend/requirements.lock
-          python -m pip install 'pytest>=8,<10'
+          python -m pip install 'pytest>=8,<10' 'ruff>=0.8,<1'
+      - name: Comprobar estilo con Ruff en backend
+        run: python -m ruff check --config backend/pyproject.toml backend/geocattle backend/tests
       - name: Probar reglas sin base operativa
         run: python -m pytest backend/tests/test_rules.py -q
 

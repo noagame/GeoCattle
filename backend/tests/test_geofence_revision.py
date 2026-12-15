@@ -109,7 +109,7 @@ def test_timeout_no_fix_and_old_association_are_not_used(legacy_v3):
     event=db.scalar(select(Event).where(Event.device_id==device,Event.type=='communication_timeout'))
     assert event.last_position_id is None
     # A valid packet received after detection cannot become historical evidence.
-    late=reading(db,device,now+timedelta(seconds=1001),2);db.commit()
+    reading(db,device,now+timedelta(seconds=1001),2);db.commit()
     row=next(x for x in client.get('/api/v1/events').json()['items'] if x['id']==str(event.id))
     assert row['last_known_position'] is None
 

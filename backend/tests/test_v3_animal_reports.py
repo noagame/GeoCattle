@@ -344,5 +344,5 @@ def test_agenda_includes_upcoming_pending_schedules(v3):
     assert result.status_code == 201, result.text
     # El período por defecto es el día actual; la atención pendiente posterior igual debe aparecer.
     report = owner.get(f'{BASE}/agenda').json()
-    row = dict(zip(report['columns'], report['items'][0]))
+    row = dict(zip(report['columns'], report['items'][0], strict=False))
     assert report['total'] == 1 and row['Descripción'] == 'Control futuro QA' and row['Estado'] == 'Pendiente'

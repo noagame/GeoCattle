@@ -74,7 +74,7 @@ def activity_average(samples, observed_at, window_minutes, interval):
         return None
     if (observed_at - samples[0][0]).total_seconds() < max(0, window_minutes * 60 - interval):
         return None
-    if any((b - a).total_seconds() > reading_window(interval) for (a, _), (b, _) in zip(samples, samples[1:])):
+    if any((b - a).total_seconds() > reading_window(interval) for (a, _), (b, _) in zip(samples, samples[1:], strict=False)):
         return None
     return sum(value for _, value in samples) / len(samples)
 

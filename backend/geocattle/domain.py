@@ -152,7 +152,7 @@ def ingest(db,payload:TelemetryIn,received_at=None,*,detect_candidates=False,cap
     if row.gnss_valid:
         row.point = func.ST_SetSRID(func.ST_MakePoint(row.longitude, row.latitude), 4326)
     
-    db.add(row); 
+    db.add(row)
     db.flush()
     
     if discover:

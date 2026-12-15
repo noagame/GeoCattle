@@ -143,7 +143,8 @@ async def security_headers(request,call_next):
     response.headers['X-Request-ID']=request.state.request_id
     response.headers["X-Content-Type-Options"]="nosniff"
     response.headers["Cache-Control"]="no-store"
-    if replay_for(request) is not None:
+    # Omite escribir métricas sincrónicas en /health para evitar presión de pool en sondas frecuentes.
+    if replay_for(request) is not None or request.url.path == '/api/v1/health':
         return response
     if getattr(app.state, 'native_local_app', False) and request.url.path.startswith(('/mapa-local/satelite/', '/mapa-local/osm/')):
         if response.status_code == 200 and request.url.path.endswith(('.webp', '.png')):
@@ -250,12 +251,32 @@ def animals_json(db,animals):
                        "position_age_seconds":max(0,(now-fix.observed_at).total_seconds()) if fix else None,
                        "active_events":active_count or 0})
     return result
-def fence_sector_ids(db,g):
-    return sorted(set(db.scalars(select(GeofenceSector.sector_id).where(GeofenceSector.geofence_id==g.id)).all()) | {g.sector_id},key=str)
+def fences_json(db, fences):
+    if not fences:
+        return []
+    # Resuelve geometrías y sectores en dos lotes para evitar N+1 en listas de geocercas.
+    ids = [g.id for g in fences]
+    geometries = dict(
+        db.execute(select(Geofence.id, func.ST_AsGeoJSON(Geofence.geometry)).where(Geofence.id.in_(ids))).all()
+    )
+    sectors_by_fence = defaultdict(set)
+    for fence_id, sector_id in db.execute(
+        select(GeofenceSector.geofence_id, GeofenceSector.sector_id).where(GeofenceSector.geofence_id.in_(ids))
+    ):
+        sectors_by_fence[fence_id].add(sector_id)
+    return [
+        {
+            "id": g.id, "geofence_key": g.geofence_key,
+            "sector_ids": sorted(sectors_by_fence[g.id] | {g.sector_id}, key=str),
+            "sector_id": g.sector_id, "name": g.name, "version": g.version,
+            "active": g.active, "geometry": json.loads(geometries[g.id]), "created_at": g.created_at,
+        }
+        for g in fences
+    ]
 
-def fence_json(db,g):
-    geometry=db.scalar(select(func.ST_AsGeoJSON(Geofence.geometry)).where(Geofence.id==g.id))
-    return {"id":g.id,"geofence_key":g.geofence_key,"sector_ids":fence_sector_ids(db,g),"sector_id":g.sector_id,"name":g.name,"version":g.version,"active":g.active,"geometry":json.loads(geometry),"created_at":g.created_at}
+
+def fence_json(db, g):
+    return fences_json(db, [g])[0]
 def settings_json(r):return {k:getattr(r,k) for k in ["version","battery_low_mv","temperature_high_c","activity_low_threshold","activity_window_minutes","proximity_meters","temperature_enabled","activity_enabled","proximity_enabled"]}
 
 def valid_effective(t):
@@ -487,7 +508,7 @@ def create_sector(body:SectorIn,user=Depends(owner),db=Depends(get_db, scope="fu
 @api.get("/geofences")
 def fences(user=Depends(current_user),db=Depends(get_db, scope="function")):
     items=db.scalars(select(Geofence).where(Geofence.farm_id==user.farm_id).order_by(Geofence.sector_id,Geofence.version.desc())).all()
-    return {"items":[fence_json(db,g) for g in items],"total":len(items)}
+    return {"items":fences_json(db,items),"total":len(items)}
 @api.post("/geofences",status_code=201)
 def create_fence(body:GeofenceIn,user=Depends(owner),db=Depends(get_db, scope="function")):
     ids=body.sector_ids or [body.sector_id]
@@ -626,8 +647,29 @@ def audit(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends
 @api.get("/notifications")
 def notifications(user=Depends(current_user),db=Depends(get_db, scope="function")):
     rows=db.scalars(select(Notification).join(Event).where(Event.farm_id==user.farm_id).order_by(Notification.created_at.desc()).limit(500)).all()
-    read_ids = replica_read_ids(db, user.id, [notice.id for notice in rows])
-    return {"items":[{"id":n.id,"event_id":n.event_id,"channel":n.channel,"status":'read' if n.id in read_ids else n.status,"created_at":n.created_at,"attempts":[{k:getattr(a,k) for k in ["attempt","at","status","provider_id","error"]} for a in db.scalars(select(NotificationAttempt).where(NotificationAttempt.notification_id==n.id).order_by(NotificationAttempt.attempt)).all()]} for n in rows],"total":db.scalar(select(func.count()).select_from(Notification).join(Event).where(Event.farm_id==user.farm_id))}
+    notice_ids = [notice.id for notice in rows]
+    read_ids = replica_read_ids(db, user.id, notice_ids)
+    attempts_by_notice = defaultdict(list)
+    if notice_ids:
+        for attempt in db.scalars(
+            select(NotificationAttempt).where(NotificationAttempt.notification_id.in_(notice_ids))
+            .order_by(NotificationAttempt.notification_id, NotificationAttempt.attempt)
+        ):
+            attempts_by_notice[attempt.notification_id].append(
+                {k: getattr(attempt, k) for k in ("attempt", "at", "status", "provider_id", "error")}
+            )
+    total = db.scalar(select(func.count()).select_from(Notification).join(Event).where(Event.farm_id==user.farm_id))
+    return {
+        "items": [
+            {
+                "id": n.id, "event_id": n.event_id, "channel": n.channel,
+                "status": "read" if n.id in read_ids else n.status,
+                "created_at": n.created_at, "attempts": attempts_by_notice[n.id],
+            }
+            for n in rows
+        ],
+        "total": total,
+    }
 @api.post("/telemetry",dependencies=[Depends(service_auth)],status_code=201)
 @api.post("/ingest/telemetry",dependencies=[Depends(service_auth)],status_code=201)
 def telemetry(body:TelemetryIn,db=Depends(get_db, scope="function"),
@@ -708,10 +750,30 @@ def simulation(body:ScenarioIn,user=Depends(owner),db=Depends(get_db, scope="fun
     return run_scenario(db,user,body)
 @api.get("/maintenance")
 def maintenance(device_id:UUID|None=None,limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),user=Depends(current_user),db=Depends(get_db, scope="function")):
-    query=select(Maintenance).where(Maintenance.farm_id==user.farm_id)
-    if device_id:entity(db,Device,device_id,user);query=query.where(Maintenance.device_id==device_id)
-    rows=db.scalars(query.order_by(Maintenance.at.desc()).limit(limit).offset(offset)).all()
-    return {"items":[{"id":m.id,"device_id":m.device_id,"device_name":db.get(Device,m.device_id).name,"battery_id":m.battery_id,"kind":m.kind,"at":m.at,"responsible_id":m.responsible_id,"responsible_name":db.get(User,m.responsible_id).username,"result":m.result} for m in rows],"total":db.scalar(select(func.count()).select_from(query.subquery()))}
+    base = select(Maintenance).where(Maintenance.farm_id==user.farm_id)
+    query = (
+        select(Maintenance, Device.name, User.username)
+        .join(Device, Device.id == Maintenance.device_id)
+        .join(User, User.id == Maintenance.responsible_id)
+        .where(Maintenance.farm_id == user.farm_id)
+    )
+    if device_id:
+        entity(db, Device, device_id, user)
+        base = base.where(Maintenance.device_id == device_id)
+        query = query.where(Maintenance.device_id == device_id)
+    rows = db.execute(query.order_by(Maintenance.at.desc()).limit(limit).offset(offset)).all()
+    total = db.scalar(select(func.count()).select_from(base.subquery()))
+    return {
+        "items": [
+            {
+                "id": m.id, "device_id": m.device_id, "device_name": device_name,
+                "battery_id": m.battery_id, "kind": m.kind, "at": m.at,
+                "responsible_id": m.responsible_id, "responsible_name": responsible_name, "result": m.result,
+            }
+            for m, device_name, responsible_name in rows
+        ],
+        "total": total,
+    }
 @api.post("/maintenance",status_code=201)
 def create_maintenance(body:MaintenanceIn,user=Depends(owner),db=Depends(get_db, scope="function")):
     d=entity(db,Device,body.device_id,user)
